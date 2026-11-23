@@ -2382,8 +2382,9 @@ def _builtin_declarations() -> list[dict[str, Any]]:
         }, {
             "name": "cms_publish_page",
             "description": (
-                "Create or fully replace a miniapp page (slug is its id; an "
-                "existing slug overwrites). Call FIRST to register the pending "
+                "Create or fully replace a miniapp page (slug is its id — omit "
+                "it to derive from the title; an existing slug overwrites). "
+                "Call FIRST to register the pending "
                 "request, then ask the user and re-call with confirmed=true."
             ),
             "behavior": types.Behavior.NON_BLOCKING,
@@ -2392,7 +2393,7 @@ def _builtin_declarations() -> list[dict[str, Any]]:
                 "properties": {
                     "slug": {
                         "type": "string",
-                        "description": "Lowercase page id, 1-64 chars of a-z, 0-9, '-' or '_', e.g. 'pool-notes'.",
+                        "description": "Lowercase page id, 1-64 chars of a-z, 0-9, '-' or '_', e.g. 'pool-notes'. Optional — omit to derive it from the title.",
                     },
                     "title": {
                         "type": "string",
@@ -2448,7 +2449,7 @@ def _builtin_declarations() -> list[dict[str, Any]]:
                         "description": "Bound confirmation token returned by a denied call; after the user confirms, replay the same call with it. Single use, expires in 120s.",
                     },
                 },
-                "required": ["slug", "title", "content", "summary",
+                "required": ["title", "content", "summary",
                              "domain", "fresh_for", "confidence"],
                 "additionalProperties": False,
             },

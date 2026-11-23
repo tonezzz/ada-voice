@@ -1275,7 +1275,9 @@ class ToolRunner(
             # confirm call with different casing/spacing than the register
             # call, and a raw-args key would miss the pending request.
             try:
-                slug = self._cms_slug(str(args.get("slug") or ""))
+                slug = self._cms_slug(
+                    str(args.get("slug") or "").strip()
+                    or self._cms_slugify(str(args.get("title") or "")))
             except ValueError:
                 # Register/deny must not raise on an invalid slug — the
                 # publish path itself validates and rejects with ValueError.

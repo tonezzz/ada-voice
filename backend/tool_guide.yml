@@ -458,6 +458,7 @@ cms_read: >-
   cms_get_page, cms_verify_page.
 
 cms_publish_page: >-
+  slug= is optional — derived from the title when omitted.
   Call FIRST to register the pending request, then tell the user
   slug+title and get an explicit yes, then re-call confirmed=true — do
   not ask verbally before registering. An existing slug is overwritten.
