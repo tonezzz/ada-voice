@@ -188,6 +188,19 @@ class CmsMixin:
         return s
 
     @staticmethod
+    def _cms_slugify(text: str) -> str:
+        """Derive a page slug from free text — 'Pool Notes 2026!' ->
+        'pool-notes-2026'. The model often calls cms_publish_page with
+        title+content and no slug (the 'missing required slug'
+        SchemaError, card fix-cms-publish-page-slug-argument); the title
+        already implies the id, so the call derives instead of
+        rejecting."""
+        s = re.sub(r"[^a-z0-9]+", "-", str(text or "").lower()).strip("-")
+        if len(s) > 60:
+            s = s[:61].rsplit("-", 1)[0]
+        return s
+
+    @staticmethod
     def _cms_page_summary(doc: dict[str, Any]) -> dict[str, Any]:
         meta = doc.get("meta") or {}
 
@@ -433,9 +446,9 @@ class CmsMixin:
 
     async def cms_publish_page(
         self,
-        slug: str,
-        title: str,
-        content: str,
+        slug: str = "",
+        title: str = "",
+        content: str = "",
         format: str = "markdown",
         lang: str = "en",
         summary: str = "",
@@ -451,6 +464,14 @@ class CmsMixin:
         summary/domain/fresh_for feed reports-index: a one-line brief Ada
         can answer from without cms_get_page, the grouping domain, and a
         staleness hint ('1h', '6h', '1d') the index flags when exceeded."""
+        # slug optional — derived from the title when the model omits it
+        # (the SchemaError 'missing required slug' this drop removes).
+        if not (slug or "").strip():
+            slug = self._cms_slugify(title)
+            if not slug:
+                raise ValueError(
+                    "slug missing and none derivable from title — pass "
+                    "slug= or a title with Latin letters/digits")
         slug = self._cms_slug(slug)
         fmt = (format or "markdown").strip().lower()
         lang = _cms_lang(lang)
