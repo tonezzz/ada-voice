@@ -2849,12 +2849,13 @@ _STAGED_PROFILES: dict[str, dict[str, Any]] = {
         "task_classes": ("read_only", "report"),
         "providers": ("litellm", "opencode"),
         "models": (
+            "litellm/agent-local",
             "litellm/gemini-3.5-flash-lite", "litellm/gemini-3.5-flash",
             "litellm/or-free-nemotron-nano", "litellm/or-free-nemotron-ultra",
-            "litellm/or-free-nemotron-35", "litellm/or-free-north-code",
+            "litellm/or-free-nemotron-35",
             "litellm/or-gemini-3.5-flash-lite", "litellm/or-gemini-3.5-flash",
             "opencode/big-pickle", "opencode/deepseek-v4.1-flash-free",
-            "opencode/glm-5.3-flash-free", "opencode/mimo-v2.6-flash-free"),
+            "opencode/mimo-v2.6-flash-free"),
         "artifact_dirs": ("evals/opencode-lane/out/", "reports/"),
         "artifact_schema": ("evals/opencode-lane/profiles/ops-readonly/"
                             "fixture/task.yaml #contract.required_fields"),
@@ -2869,11 +2870,10 @@ _STAGED_PROFILES: dict[str, dict[str, Any]] = {
         "providers": ("litellm", "opencode"),
         "models": (
             "litellm/gemini-3.5-flash-lite", "litellm/gemini-3.5-flash",
-            "litellm/ollama-qwen38b-kkmac", "litellm/ollama-qwen32b-kkmac",
+            "litellm/ollama-qwen38b-kkmac",
             "litellm/or-free-nemotron-ultra", "litellm/or-free-nemotron-35",
-            "litellm/or-free-north-code",
             "opencode/big-pickle", "opencode/deepseek-v4.1-flash-free",
-            "opencode/glm-5.3-flash-free", "opencode/mimo-v2.6-flash-free"),
+            "opencode/mimo-v2.6-flash-free"),
         "artifact_dirs": ("evals/opencode-lane/out/", "reports/"),
         "artifact_schema": ("evals/opencode-lane/profiles/ssot-research/"
                             "fixture/task.yaml #contract.required_fields"),
