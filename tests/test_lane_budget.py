@@ -42,7 +42,10 @@ def _usage_file(lines):
 
 def _rec(lane="test", in_audio=0, out_audio=0, in_tok=None, out_tok=None,
          ts=None):
-    ts = ts or datetime.now(timezone.utc).isoformat()
+    # Billing month is Pacific (lane_budget.current_period) — a UTC
+    # timestamp lands in the next month for ~7h around each boundary and
+    # month_spend_usd then filters the record out (2026-12-01 flake).
+    ts = ts or (lane_budget.current_period() + "-15T12:00:00+00:00")
     return {
         "ts": ts, "source": "live", "session_id": "s",
         "lane": lane,
