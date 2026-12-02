@@ -244,10 +244,11 @@ class ToolRunner(
         return self._banks
 
     @property
-    def decision_engine(self) -> DecisionCheckEngine:
+    def decision_engine(self):
         """Shared purchase-check pipeline for POST /api/decision/check and the
         ada_decision_check voice tool — same persist + event side-effects."""
         if self._decision_engine is None:
+            from backend.decision_check import DecisionCheckEngine
             self._decision_engine = DecisionCheckEngine(
                 self.mddb, self.banks, self.memory.instance,
                 ha_client=self.context.ha_client,

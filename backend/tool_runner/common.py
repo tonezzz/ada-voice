@@ -31,7 +31,6 @@ from backend import doc_archive_client
 from backend import summary_rollups
 from backend import tool_budget
 from backend.calendar_providers import CalendarService
-from backend.decision_check import DecisionCheckEngine
 from backend.event_recorder import HaEventRecorder
 from backend.home_assistant import HOME_PLUG_ENTITY_RE, HomeAssistantClient
 from backend.instance import ada_instance_id
