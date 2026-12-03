@@ -1,0 +1,99 @@
+# SSOT Job: command_lane systemone circuit breaker (card 'command-lane-systemone-backoff')
+# Handoff: devin-dispatch 2026-12-03 — found during the Jev fleet
+# assessment: ada-dev.service on tony-omen (shadow mode) fired a
+# systemone call every ~8s into the saturated open-jev 4b (:8777,
+# max-2 concurrency); every call 429'd for 30+ min because the lane
+# fails soft per call but keeps no failure memory.
+
+title: command_lane systemone circuit breaker — failure backoff per backend
+subtitle: 429/5xx/timeout/transport streak trips a per-URL cooldown; one half-open probe per window; fail-soft throughout
+icon: flash-outline
+
+planning:
+  goal: |
+    Stop a saturated or dead /v1/systemone backend from being stormed
+    by the command lane. classify() and pick_entity() keep their
+    fail-soft contract (return None, never raise) but now share a
+    per-backend circuit breaker: after BREAKER_TRIP consecutive
+    counted failures, calls to that URL are suppressed for a
+    cooldown that doubles per trip up to BREAKER_MAX_S; a 429
+    Retry-After can extend the window. One half-open probe per
+    window, first success resets the streak entirely.
+  scope: |
+    In scope:
+      - backend/command_lane.py — breaker state + _breaker_allows /
+        _breaker_record / _breaker_failure / _retry_after_s, wired
+        inside _systemone so both callers (classify, pick_entity)
+        and any future caller are covered; reset() now clears state
+      - tests/test_command_lane.py — BreakerTests (10 tests) +
+        reset() in setUp of lane-touching classes
+      - .env.example — breaker knobs + incident note
+    Out of scope:
+      - Raising ADA_COMMAND_LANE_TIMEOUT_S default (8s) — noted in
+        .env.example already (4b lanes need ~60s); with the breaker a
+        slow lane costs at most one probe per window, so the default
+        stays. Shadow mode against the 4b still wants a bigger budget
+        or a 1b lane — ops decision, not code.
+      - Other /v1/systemone callers (trivial_gate L1, jev advisory,
+        tool_runner memory bankq) — same storm shape possible but
+        separate cards if observed.
+  success_criteria:
+    - 'unit test: calls suppressed for the cooldown after injected
+      failures'
+    - 'live shadow run against a saturated endpoint: <=1 call per
+      cooldown window'
+    - 'no behavior change on the success path'
+  risks:
+    - 'breaker is module-level per URL — one backend''s outage does not
+      affect another URL; env knob changes apply per-process'
+    - 'non-counted failures (4xx other than 429, malformed bodies)
+      neither trip nor reset — a persistently-400 endpoint still gets
+      one call per turn; acceptable, spec-scoped'
+  resources:
+    - knobs: ADA_COMMAND_LANE_BREAKER_TRIP=3,
+      ADA_COMMAND_LANE_BREAKER_S=60, ADA_COMMAND_LANE_BREAKER_MAX_S=300
+      (absolute ceiling 3600s bounds hostile Retry-After)
+    - incident ref: ada-dev on tony-omen, 2026-12-02/03, ~450 calls /
+      30min all-429 into open-jev 4b :8777 max-2
+  owner: tony
+  estimated_duration: 1 session
+
+processing:
+  status: done
+  started_at: "2026-12-03"
+  steps:
+    - id: 1
+      label: "Breaker in _systemone"
+      status: done
+      notes: "per-URL state {fails, cooldown, until, logged, probe_until} under a threading.Lock (classify/pick_entity run via asyncio.to_thread); counted failures = HTTP 429/5xx + OSError transport (URLError, timeouts, refused/reset); HTTPError checked before OSError (subclass); Retry-After parsed as delta-seconds or HTTP-date; probe slot is lease-based (timeout+30s) so a probe that never reports cannot wedge the lane"
+    - id: 2
+      label: "Tests"
+      status: done
+      notes: "tests/test_command_lane.py: BreakerTests x10 — trip+suppress, success reset, expired-cooldown single probe + doubled re-trip, single-flight probe slot + lease self-heal, Retry-After honored (~120s not 60s), 400s never count, pick_entity shares breaker, probe success full reset, log-once-per-window, env knobs; reset() added to setUp of Classify/PickEntity/TryHandle/Probe tests"
+    - id: 3
+      label: "Verify"
+      status: done
+      notes: "42/42 command_lane tests pass; tool-lint clean; live shadow run vs localhost stub always-429 at ~3Hz probe cadence for 18s: 60 corpus rows written, only 5 real HTTP calls reached the stub (3 to trip + 1 probe/window), cooldowns 3s→6s→12s exponential, max 1 call per window; py_compile clean"
+
+invoke:
+  shell:
+    - "python3 -m pytest tests/test_command_lane.py -x -q"
+    - "journalctl --user -u ada-dev | grep 'command lane'   # OPEN/suppressed lines"
+  flags:
+    ADA_COMMAND_LANE_BREAKER_TRIP: "consecutive counted failures before suppression, default 3"
+    ADA_COMMAND_LANE_BREAKER_S: "first cooldown window seconds, default 60"
+    ADA_COMMAND_LANE_BREAKER_MAX_S: "cooldown cap seconds, default 300"
+
+verification:
+  - "python3 -m pytest tests/test_command_lane.py → 42 tests OK"
+  - "live: stub /v1/systemone always-429 + shadow probe() at ~3Hz → 5 stub hits / 60 probes, <=1 call per cooldown window, exponential 3s→6s→12s"
+  - "python3 scripts/tool-lint.py → clean"
+  - "python3 -m py_compile backend/command_lane.py"
+
+promotion:
+  note: |
+    Already live on next service restart — no flag flip needed; the
+    breaker is armed whenever the lane has a URL. Same-day mitigation
+    (ADA_JEV_URL repoint omen:8777→idc02:8777 on ada-dev, noul-gate
+    default→idc02 in chaba db14e467343) stays in place; the breaker is
+    the code-level protection for ANY backend.

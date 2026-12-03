@@ -36,6 +36,15 @@ Corpus rows append to $ADA_COMMAND_LANE_CORPUS
 (default ~/.local/share/ada/command-lane-corpus.jsonl) — same directory
 convention as jev-corpus.jsonl. They are the promotion evidence: when
 route accuracy on live traffic is proven, flip the env to enforce.
+
+A per-backend circuit breaker guards the model calls themselves
+(incident 2026-12-02 — a saturated /v1/systemone lane got stormed every
+~8s for 30+ min because each call failed soft with no memory). After
+ADA_COMMAND_LANE_BREAKER_TRIP consecutive 429/5xx/timeout/transport
+failures the lane suppresses calls to that URL for a cooldown that
+doubles per trip up to ADA_COMMAND_LANE_BREAKER_MAX_S (base
+ADA_COMMAND_LANE_BREAKER_S, default 60s); a 429 Retry-After extends the
+window. One half-open probe per window, first success resets.
 """
 
 from __future__ import annotations
@@ -45,8 +54,11 @@ import json
 import logging
 import os
 import re
+import threading
 import time
+import urllib.error
 import urllib.request
+from email.utils import mktime_tz, parsedate_tz
 from pathlib import Path
 from typing import Any, Callable
 
@@ -58,10 +70,19 @@ _TIMEOUT_ENV = "ADA_COMMAND_LANE_TIMEOUT_S"
 _MIN_CONF_ENV = "ADA_COMMAND_LANE_MIN_CONF"
 _MAX_WORDS_ENV = "ADA_COMMAND_LANE_MAX_WORDS"
 _CORPUS_ENV = "ADA_COMMAND_LANE_CORPUS"
+_BREAKER_TRIP_ENV = "ADA_COMMAND_LANE_BREAKER_TRIP"
+_BREAKER_BASE_ENV = "ADA_COMMAND_LANE_BREAKER_S"
+_BREAKER_MAX_ENV = "ADA_COMMAND_LANE_BREAKER_MAX_S"
 
 _DEFAULT_MAX_WORDS = 12
 _DEFAULT_MIN_CONF = 0.65
 _DEFAULT_TIMEOUT_S = 8.0
+_DEFAULT_BREAKER_TRIP = 3
+_DEFAULT_BREAKER_S = 60.0
+_DEFAULT_BREAKER_MAX_S = 300.0
+# Absolute ceiling on any single cooldown — bounds a hostile/buggy
+# Retry-After the same way the exponential cap bounds our own backoff.
+_BREAKER_ABS_MAX_S = 3600.0
 _ENTITY_PICK_LIMIT = 30
 
 # Route choice — production-parity wording with the bench `tool` domain
@@ -276,6 +297,30 @@ def timeout_s() -> float:
         return _DEFAULT_TIMEOUT_S
 
 
+def breaker_trip() -> int:
+    try:
+        return int(os.environ.get(
+            _BREAKER_TRIP_ENV, _DEFAULT_BREAKER_TRIP))
+    except ValueError:
+        return _DEFAULT_BREAKER_TRIP
+
+
+def breaker_base_s() -> float:
+    try:
+        return float(os.environ.get(
+            _BREAKER_BASE_ENV, _DEFAULT_BREAKER_S))
+    except ValueError:
+        return _DEFAULT_BREAKER_S
+
+
+def breaker_max_s() -> float:
+    try:
+        return float(os.environ.get(
+            _BREAKER_MAX_ENV, _DEFAULT_BREAKER_MAX_S))
+    except ValueError:
+        return _DEFAULT_BREAKER_MAX_S
+
+
 def corpus_path() -> Path:
     return Path(os.environ.get(
         _CORPUS_ENV, os.path.expanduser(
@@ -294,9 +339,124 @@ def enforced() -> bool:
 
 # --- model calls -----------------------------------------------------------
 
+# Per-backend circuit breaker (incident 2026-12-02: ada-dev in shadow mode
+# fired a systemone call every ~8s into a saturated max-2 open-jev lane;
+# every call 429'd for 30+ min — fail-soft per call but no failure
+# memory, so the storm never stopped). After BREAKER_TRIP consecutive
+# counted failures (HTTP 429/5xx, timeouts, transport errors) calls to
+# that URL are suppressed for a cooldown that doubles per trip up to
+# BREAKER_MAX_S; a 429 Retry-After can push the window out further.
+# Once the cooldown expires exactly one half-open probe is admitted —
+# success clears the streak entirely, another counted failure re-trips
+# with the next-longer cooldown. Suppressed calls return None like any
+# other failure: the lane stays fail-soft and never raises.
+_BREAKER: dict[str, dict[str, Any]] = {}
+_BREAKER_LOCK = threading.Lock()
+
+
+def _retry_after_s(headers: Any) -> float | None:
+    """Retry-After header → seconds. Accepts delta-seconds and
+    HTTP-date; anything unparseable is ignored."""
+    try:
+        raw = headers.get("Retry-After") if headers else None
+    except Exception:
+        return None
+    if raw is None:
+        return None
+    try:
+        return max(0.0, float(str(raw).strip()))
+    except (TypeError, ValueError):
+        pass
+    try:
+        t = parsedate_tz(str(raw))
+        if t is not None:
+            return max(0.0, mktime_tz(t) - time.time())
+    except Exception:
+        pass
+    return None
+
+
+def _breaker_failure(exc: BaseException) -> tuple[bool, float | None]:
+    """(counts toward the streak, retry_after_s) for one failed call.
+
+    Counted: HTTP 429/5xx and transport-level errors (OSError covers
+    URLError, socket timeouts, connection refused/reset — the same
+    'backend is down or saturated' signal). Other 4xx and malformed
+    bodies mean the backend answered, so they neither count nor reset.
+    HTTPError is checked first — it is an OSError subclass."""
+    if isinstance(exc, urllib.error.HTTPError):
+        return (exc.code == 429 or exc.code >= 500,
+                _retry_after_s(getattr(exc, "headers", None)))
+    if isinstance(exc, OSError):
+        return True, None
+    return False, None
+
+
+def _breaker_allows(url: str, lease_s: float) -> bool:
+    """True when a real call may proceed for this backend. Open
+    cooldown → suppress and log once per window; expired cooldown →
+    admit a single half-open probe while concurrent callers stay
+    suppressed until it resolves (or its lease expires, so a probe
+    that never reports back can't wedge the lane)."""
+    now = time.monotonic()
+    with _BREAKER_LOCK:
+        st = _BREAKER.get(url)
+        if st is None:
+            return True
+        if now < st["until"]:
+            if not st["logged"]:
+                st["logged"] = True
+                logger.info(
+                    "command lane systemone suppressed: %s in cooldown "
+                    "(%d consecutive failures, %ds left)",
+                    url, st["fails"], int(st["until"] - now))
+            return False
+        if st["until"] > 0:
+            # Cooldown expired — this call is the probe; 'until' stays
+            # in the past until _breaker_record re-trips or resets.
+            if now < st["probe_until"]:
+                return False
+            st["probe_until"] = now + lease_s
+        return True
+
+
+def _breaker_record(url: str, exc: BaseException | None) -> None:
+    """Feed one real call outcome into the breaker. Success pops the
+    state (full reset); a counted failure extends the streak and opens
+    the cooldown once it reaches BREAKER_TRIP."""
+    counted, retry_after = (
+        _breaker_failure(exc) if exc is not None else (False, None))
+    with _BREAKER_LOCK:
+        if exc is None:
+            _BREAKER.pop(url, None)
+            return
+        st = _BREAKER.setdefault(url, {
+            "fails": 0, "cooldown": breaker_base_s(),
+            "until": 0.0, "logged": False, "probe_until": 0.0})
+        st["probe_until"] = 0.0
+        if not counted:
+            return
+        st["fails"] += 1
+        if st["fails"] < breaker_trip():
+            return
+        now = time.monotonic()
+        wait = max(st["cooldown"], retry_after or 0.0)
+        st["until"] = now + min(wait, _BREAKER_ABS_MAX_S)
+        st["cooldown"] = min(st["cooldown"] * 2, breaker_max_s())
+        st["logged"] = False
+        logger.warning(
+            "command lane circuit OPEN for %s: %d consecutive failures "
+            "— systemone calls suppressed for %ds",
+            url, st["fails"], int(st["until"] - now))
+
+
 def _systemone(url: str, state: str, question: dict,
                timeout: float) -> dict | None:
     """One POST to /v1/systemone. Sync — callers wrap in to_thread."""
+    # Probe lease = call budget + slack: a probe that outlives it stops
+    # blocking the next half-open attempt.
+    if not _breaker_allows(url, timeout + 30.0):
+        return None
     payload = {"state": state, "questions": {"q": question}}
     try:
         req = urllib.request.Request(
@@ -304,10 +464,13 @@ def _systemone(url: str, state: str, question: dict,
             data=json.dumps(payload).encode(),
             headers={"Content-Type": "application/json"})
         resp = json.loads(urllib.request.urlopen(req, timeout=timeout).read())
-        return (resp.get("answers") or {}).get("q") or None
+        ans = (resp.get("answers") or {}).get("q") or None
     except Exception as exc:
+        _breaker_record(url, exc)
         logger.info("command lane systemone call failed: %s", exc)
         return None
+    _breaker_record(url, None)
+    return ans
 
 
 def classify(text: str, *, url: str | None = None,
@@ -546,4 +709,6 @@ def _control_reply(name: str, direction: str, out: Any) -> str:
 
 
 def reset() -> None:
-    """Test hook — no module state yet, kept for parity with pool modules."""
+    """Test hook — clears the per-backend circuit-breaker state."""
+    with _BREAKER_LOCK:
+        _BREAKER.clear()
