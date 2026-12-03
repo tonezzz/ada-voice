@@ -8,7 +8,9 @@ import json
 import os
 import sys
 import tempfile
+import time
 import unittest
+import urllib.error
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -131,6 +133,9 @@ class TimeReplyTests(unittest.TestCase):
 
 class ClassifyTests(unittest.TestCase):
 
+    def setUp(self):
+        command_lane.reset()
+
     def test_parses_choice_answer(self):
         with patch.dict(os.environ, _ENV), patch(
                 "backend.command_lane.urllib.request.urlopen",
@@ -158,6 +163,9 @@ class ClassifyTests(unittest.TestCase):
 
 
 class PickEntityTests(unittest.TestCase):
+
+    def setUp(self):
+        command_lane.reset()
 
     _ENTS = [
         {"entity_id": "light.bed_fan", "domain": "light",
@@ -206,6 +214,7 @@ class PickEntityTests(unittest.TestCase):
 class TryHandleTests(unittest.IsolatedAsyncioTestCase):
 
     def setUp(self):
+        command_lane.reset()
         Path(_CORPUS).write_text("")
 
     def _last_row(self):
@@ -336,6 +345,7 @@ class TryHandleTests(unittest.IsolatedAsyncioTestCase):
 class ProbeTests(unittest.IsolatedAsyncioTestCase):
 
     def setUp(self):
+        command_lane.reset()
         Path(_CORPUS).write_text("")
 
     async def test_probe_writes_row_and_emits(self):
@@ -379,6 +389,180 @@ class ProbeTests(unittest.IsolatedAsyncioTestCase):
             command_lane.probe("turn off the fan", surface="voice")
             await asyncio.sleep(0.05)
         self.assertEqual(Path(_CORPUS).read_text().strip(), "")
+
+
+class BreakerTests(unittest.TestCase):
+    """Per-backend circuit breaker around _systemone (card
+    command-lane-systemone-backoff): consecutive 429/5xx/timeout/
+    transport failures suppress calls for an exponential cooldown;
+    one half-open probe per window; first success resets; fail-soft
+    None throughout — never raises."""
+
+    _URL = "http://lane.test"
+
+    def setUp(self):
+        command_lane.reset()
+
+    def tearDown(self):
+        command_lane.reset()
+
+    def _http_error(self, code, retry_after=None):
+        hdrs = {}
+        if retry_after is not None:
+            hdrs["Retry-After"] = str(retry_after)
+        return urllib.error.HTTPError(self._URL, code, "err", hdrs, None)
+
+    def _seq_open(self, items, calls):
+        """urlopen side_effect serving exceptions and canned answers
+        in call order; appends each real call to `calls`."""
+        it = iter(items)
+
+        def _open(req, timeout=None):
+            calls.append(req)
+            item = next(it)
+            if isinstance(item, BaseException):
+                raise item
+            return _resp(item)
+
+        return _open
+
+    def _expire_cooldown(self):
+        st = command_lane._BREAKER[self._URL]
+        st["until"] = time.monotonic() - 1
+
+    def test_consecutive_failures_suppress_calls(self):
+        calls = []
+        with patch.dict(os.environ, _ENV), patch(
+                "backend.command_lane.urllib.request.urlopen",
+                side_effect=self._seq_open(
+                    [OSError("down")] * 10, calls)):
+            for _ in range(6):
+                self.assertIsNone(command_lane.classify("turn off the fan"))
+        # 3 counted failures trip the breaker; the rest never call out.
+        self.assertEqual(len(calls), 3)
+
+    def test_success_resets_streak(self):
+        calls = []
+        items = [OSError("d"), OSError("d"),
+                 {"choice": "control", "confidence": 0.9},
+                 OSError("d"), OSError("d"),
+                 {"choice": "answer", "confidence": 0.8}]
+        with patch.dict(os.environ, _ENV), patch(
+                "backend.command_lane.urllib.request.urlopen",
+                side_effect=self._seq_open(items, calls)):
+            for _ in range(6):
+                command_lane.classify("turn off the fan")
+        # Never 3 in a row — the success clears the streak each time.
+        self.assertEqual(len(calls), 6)
+
+    def test_expired_cooldown_admits_single_probe_then_retrips(self):
+        calls = []
+        items = [self._http_error(429)] * 3 + [OSError("still down")] * 5
+        with patch.dict(os.environ, _ENV), patch(
+                "backend.command_lane.urllib.request.urlopen",
+                side_effect=self._seq_open(items, calls)):
+            for _ in range(3):
+                command_lane.classify("x")
+            self.assertIsNone(command_lane.classify("x"))
+            self.assertEqual(len(calls), 3)
+            self._expire_cooldown()
+            command_lane.classify("x")      # the one probe — fails
+            self.assertEqual(len(calls), 4)
+            command_lane.classify("x")      # re-tripped — suppressed
+            self.assertEqual(len(calls), 4)
+        st = command_lane._BREAKER[self._URL]
+        # Cooldown doubled: first trip waited ~60s, re-trip waits ~120s.
+        self.assertGreater(st["until"] - time.monotonic(), 100)
+
+    def test_probe_slot_is_single_flight_and_self_heals(self):
+        command_lane._BREAKER[self._URL] = {
+            "fails": 3, "cooldown": 120.0,
+            "until": time.monotonic() - 1,
+            "logged": False, "probe_until": 0.0}
+        self.assertTrue(command_lane._breaker_allows(self._URL, 38))
+        self.assertFalse(command_lane._breaker_allows(self._URL, 38))
+        # Lease expiry frees the slot even if the probe never reports.
+        command_lane._BREAKER[self._URL]["probe_until"] = (
+            time.monotonic() - 1)
+        self.assertTrue(command_lane._breaker_allows(self._URL, 38))
+
+    def test_429_retry_after_extends_cooldown(self):
+        calls = []
+        items = [self._http_error(429, retry_after=120)] * 4
+        with patch.dict(os.environ, _ENV), patch(
+                "backend.command_lane.urllib.request.urlopen",
+                side_effect=self._seq_open(items, calls)):
+            for _ in range(4):
+                command_lane.classify("x")
+        self.assertEqual(len(calls), 3)
+        remaining = (command_lane._BREAKER[self._URL]["until"]
+                     - time.monotonic())
+        self.assertGreater(remaining, 100)   # ~120 honored, not 60
+        self.assertLess(remaining, 125)
+
+    def test_non_counted_failures_never_suppress(self):
+        calls = []
+        items = [self._http_error(400)] * 6
+        with patch.dict(os.environ, _ENV), patch(
+                "backend.command_lane.urllib.request.urlopen",
+                side_effect=self._seq_open(items, calls)):
+            for _ in range(6):
+                self.assertIsNone(command_lane.classify("x"))
+        # A 400 means the backend answered — not a saturation signal.
+        self.assertEqual(len(calls), 6)
+
+    def test_pick_entity_shares_the_same_breaker(self):
+        calls = []
+        ents = [{"entity_id": "light.bed_fan", "domain": "light",
+                 "name": "Bedroom Fan", "state": "on"}]
+        with patch.dict(os.environ, _ENV), patch(
+                "backend.command_lane.urllib.request.urlopen",
+                side_effect=self._seq_open(
+                    [OSError("down")] * 10, calls)):
+            for _ in range(3):
+                command_lane.classify("turn off the fan")
+            self.assertIsNone(command_lane.pick_entity(
+                "turn off the bedroom fan", ents))
+        self.assertEqual(len(calls), 3)
+
+    def test_probe_success_resets_everything(self):
+        calls = []
+        items = ([self._http_error(503)] * 3
+                 + [{"choice": "control", "confidence": 0.9}] * 3)
+        with patch.dict(os.environ, _ENV), patch(
+                "backend.command_lane.urllib.request.urlopen",
+                side_effect=self._seq_open(items, calls)):
+            for _ in range(3):
+                command_lane.classify("x")
+            self.assertEqual(len(calls), 3)
+            self._expire_cooldown()
+            out = command_lane.classify("x")   # probe succeeds
+            self.assertEqual(out["action"], "control")
+            self.assertNotIn(self._URL, command_lane._BREAKER)
+            self.assertEqual(
+                command_lane.classify("x")["action"], "control")
+        self.assertEqual(len(calls), 5)
+
+    def test_suppression_logs_once_per_window(self):
+        calls = []
+        with patch.dict(os.environ, _ENV), patch(
+                "backend.command_lane.urllib.request.urlopen",
+                side_effect=self._seq_open(
+                    [OSError("down")] * 10, calls)), \
+                self.assertLogs("voice.command_lane", level="INFO") as cm:
+            for _ in range(5):
+                command_lane.classify("x")
+        hits = [l for l in cm.output if "in cooldown" in l]
+        self.assertEqual(len(hits), 1)
+
+    def test_breaker_env_knobs(self):
+        env = {**_ENV, "ADA_COMMAND_LANE_BREAKER_S": "5",
+               "ADA_COMMAND_LANE_BREAKER_TRIP": "2",
+               "ADA_COMMAND_LANE_BREAKER_MAX_S": "45"}
+        with patch.dict(os.environ, env):
+            self.assertEqual(command_lane.breaker_base_s(), 5.0)
+            self.assertEqual(command_lane.breaker_trip(), 2)
+            self.assertEqual(command_lane.breaker_max_s(), 45.0)
 
 
 class ConfigTests(unittest.TestCase):
