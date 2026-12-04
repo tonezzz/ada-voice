@@ -2,8 +2,9 @@
 """Live smoke for the ada-control OpenCode bridge (opencode/ada_mcp.py).
 
 Imports the bridge and runs the real tool functions against live
-board-api + MDDB: ada_ssot_get (tony-macbook spec), find_card ADA-1110,
-_pick_cards, ada_context_pack, and the ada_preflight gate fields.
+board-api + MDDB: ada_ssot_get (tony-macbook spec), find_card on a
+per-run live card fixture, _pick_cards, ada_context_pack, and the
+ada_preflight gate fields.
 Each call must return ok=true with mutations_performed=[] in < 8s.
 
 The run is appended as a kind:benchmark doc to the
@@ -156,11 +157,41 @@ def _c_ssot_get(bridge):
             f"line={doc['selector_line']} excerpt={doc['excerpt_chars']}c")
 
 
-@_check("find_card ADA-1110", limit=15)  # board read ~8.5s on idc02 (11-25)
+_FIXTURE_REF = None
+
+
+def _fixture_ref(bridge) -> str:
+    """Resolve one live card ref per run for the card checks.
+
+    A pinned ref rots every time its card is archived: ADA-0172 ->
+    ADA-1110 -> archive move 2026-12-04 04:25 broke find_card /
+    context_pack / preflight for 14 consecutive hourly runs. Picking a
+    live card at run time makes the fixture self-healing. Done-column
+    cards are the most settled population — never runner-claimed and
+    not picked by the sweep check.
+    """
+    global _FIXTURE_REF
+    if _FIXTURE_REF is None:
+        cards = bridge._board_cards()
+        if not cards:
+            raise RuntimeError("board returned no cards for fixture pick")
+        by_id = lambda c: str(c.get("id") or "")
+        done = sorted((c for c in cards if c.get("column") == "done"),
+                      key=by_id)
+        card = (done or sorted(cards, key=by_id))[0]
+        _FIXTURE_REF = str(card.get("ref") or card.get("id") or "")
+        if not _FIXTURE_REF:
+            raise RuntimeError(f"fixture card {card.get('id')} has no ref/id")
+    return _FIXTURE_REF
+
+
+@_check("find_card fixture", limit=15)  # board read ~8.5s on idc02 (11-25)
 def _c_find_card(bridge):
-    card = bridge.find_card("ADA-1110")
-    assert card.get("ref") == "ADA-1110", f"wrong card: {card.get('id')}"
-    return f"{card.get('id')} col={card.get('column')}"
+    ref = _fixture_ref(bridge)
+    card = bridge.find_card(ref)
+    got = {str(card.get(k) or "").lower() for k in ("id", "ref")}
+    assert ref.lower() in got, f"wrong card: {card.get('id')}"
+    return f"{ref} -> {card.get('id')} col={card.get('column')}"
 
 
 @_check("_pick_cards sweep")
@@ -175,16 +206,18 @@ def _c_pick(bridge):
 def _c_context_pack(bridge):
     doc = _must(json.loads(_tool(bridge, "ada_context_pack")(
         query="ada-ocb bridge board snapshots",
-        card_reference="ADA-1110", limit=3)))
+        card_reference=_fixture_ref(bridge), limit=3)))
     assert doc["card"] is not None, "card snapshot missing from pack"
-    return (f"sources={len(doc['allowed_sources'])} "
+    return (f"card={doc['card'].get('ref') or doc['card'].get('id')} "
+            f"sources={len(doc['allowed_sources'])} "
             f"ssot={len(doc['ssot'])} errors={doc['errors'][:3]}")
 
 
 @_check("ada_preflight gates")
 def _c_preflight(bridge):
+    ref = _fixture_ref(bridge)
     doc = _must(json.loads(_tool(bridge, "ada_preflight")(
-        "ADA-1110", selection_confirmation="ADA-1110")))
+        ref, selection_confirmation=ref)))
     gates = doc["start_check"]["gates"]
     for field in ("card_found", "backlog", "no_open_requests",
                   "safe_scope", "typed_dispatch_available"):
