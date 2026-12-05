@@ -1,0 +1,134 @@
+# SSOT Job: ada-ocb-eval permanent un-archivable fixture card + cases.yml repoint
+# Card: ada-ocb-eval-fixture-rot-repoint-cases-y-07e0f5 (ADA-1836).
+# Dispatch 25691205-164826 on tony-dell, branch
+# dispatch/25691205-164826-ada-ocb-eval-service-on-idc02- (ada-voice).
+
+
+title: >-
+  ada-ocb-eval.service on idc02 failed score=7/10 every 6h since
+  2026-12-04 06:20 — cases.yml probed ADA-1110, archived by the
+  archive-done cap sweep. Card cases now pin permanent fixture card
+  ada-ocb-eval-fixture (ADA-1837): done + verified-unset + permanently
+  open request = the cap-sweep exemption by design. Verified
+  Result=success score=10/10 on idc02.
+
+subtitle: >-
+  tests/eval_ocb/cases.yml committed as 7ad5b9e on the dispatch branch
+  (not pushed; dispatcher merges). idc02 ~/CascadeProjects/ada-voice
+  carries the identical bytes as a hotfix (sha256 d21cea8e...) until
+  the merge lands and the checkout ff's — same self-clean pattern as
+  the 11-27 eval repoint and the 12-04 smoke live-fixture fix.
+
+planning:
+  goal: |
+    Stop the 6-hourly ada-ocb-eval.service failures on idc02 and make
+    the card-tool eval cases immune to kanban archive sweeps — the
+    third recurrence of fixture rot (ADA-0172/ADA-0174 Nov-27,
+    ADA-1110 Dec-04).
+  scope: |
+    Delivered:
+      - Board card ada-ocb-eval-fixture (ref ADA-1837) created via
+        board-api POST /card: column=done, action.type=manual,
+        action.verified unset, priority=low, spec+brief document the
+        archive-immunity contract.
+      - Permanently-open guard request archive-guard-keep-open added
+        via POST /request (to=devin so request-sweep never escalates;
+        2 options so board-invariants R1 stays clean). Cap archive
+        skips cards with unanswered requests — verified pass needs
+        action.verified which is unset — the card cannot be archived
+        while the request stays unanswered.
+      - ada-voice tests/eval_ocb/cases.yml committed as 7ad5b9e on
+        the dispatch branch: all three card cases (card-status-real-
+        ref, card-context-pack, preflight-gates-readonly) repointed to
+        ADA-1837; assertions changed from content words ("regression")
+        to card identity (id+ref) so ordinary card edits can't rot the
+        eval either; header comment documents the fixture contract.
+      - idc02 ~/CascadeProjects/ada-voice tests/eval_ocb/cases.yml
+        overwritten with the committed bytes — shows ` M` until the
+        dispatch merge lands, then self-cleans.
+    Explicitly NOT done:
+      - No push of the dispatch branch (dispatch close-out merges).
+      - ocb-smoke.py unchanged — its live _fixture_ref() resolution
+        (1abfdb1) already self-heals; only the eval needed the
+        permanent fixture.
+      - No chaba-side change — archive-done.py / board-api.py already
+        implement the open-request exemption; the fixture uses it.
+  success_criteria:
+    - 'ada-ocb-eval.service manual start exits 0, all 10 cases PASS,
+      score=10/10, benchmark doc in ada-ha-scenario-reports'
+    - 'next 6-hourly timer tick (18:20 +07) also exits 0'
+    - 'fixture card survives archive-done --apply dry-run listing'
+  risks:
+    - 'If anyone answers request archive-guard-keep-open on ADA-1837,
+      the cap-sweep exemption is lost and the card can be archived on
+      the next over-cap sweep — the ask text warns; done cards surface
+      in no sweep/attention queue so exposure is minimal.'
+    - 'idc02 ada-voice checkout carries a dirty tests/eval_ocb/
+      cases.yml until the dispatch branch merges AND someone pulls —
+      service stays green meanwhile; a checkout reset resurrects the
+      ADA-1110 fixture.'
+  resources:
+    - 'archive rules (chaba scripts/board/board-api.py do_archive +
+      scripts/board/archive-done.py): archive needs column=done;
+      verified pass needs action.verified=true; cap pass skips cards
+      with unanswered requests (checked twice — plan() and the write
+      door). Board was at 630 cards > 600 cap, so cap sweeps are live.'
+    - 'request-sweep.py skips column=done entirely — the guard request
+      never escalates. ada_attention/ada_next_card/_pick_cards read
+      column=backlog only — the fixture is invisible to work surfaces.
+      merge-sweep drains only action.verified dispatch cards —
+      action.type=manual + no verified keeps it untouched.'
+    - 'board-invariants R1 flags open requests with <2 options — the
+      guard request carries 2 explicit options.'
+  owner: tony
+  estimated_duration: 1 session
+
+processing:
+  status: done
+  started_at: "2026-12-05"
+  steps:
+    - id: 1
+      label: "recon"
+      status: done
+      notes: "cases.yml pinned ADA-1110 (ada-smoke-regressions-
+        20261107), archived 2026-12-04 by archive-done cap sweep ->
+        find_card token-scored ~135 cards -> ambiguity -> ok=false on
+        card-status-real-ref / card-context-pack /
+        preflight-gates-readonly. Third recurrence of the pattern."
+    - id: 2
+      label: "fixture card design"
+      status: done
+      notes: "chose column=done + permanently-open request over a
+        non-done column: done is invisible to attention/next-card/
+        review-digest/dispatch; the open request is the documented
+        cap-sweep exemption; lab would violate its review_by contract,
+        backlog/review would pollute work surfaces."
+    - id: 3
+      label: "create fixture + repoint cases"
+      status: done
+      notes: "POST /card -> ada-ocb-eval-fixture / ADA-1837; POST
+        /request -> archive-guard-keep-open. cases.yml repointed;
+        assertions now identity-based (id+ref)."
+    - id: 4
+      label: "verify worktree + idc02"
+      status: done
+      notes: "ocb-eval.py --dry-run in worktree: 10/10 (one transient
+        board-api flake on first run, clean on rerun). idc02 hotfix +
+        systemctl --user start ada-ocb-eval.service -> Result=success,
+        all PASS, benchmark/ocb-eval-20261205-165702 score=10/10."
+
+invoke:
+  tool:
+    - "scripts/ocb-eval.py [--dry-run]  (worktree or idc02 checkout)"
+    - "systemctl --user start ada-ocb-eval.service  (on idc02 — manual
+      oneshot, same as the 6-hourly timer)"
+    - "journalctl --user -u ada-ocb-eval.service --since '1 hour ago'"
+    - "POST /card + /request on board-api to create/guard fixtures"
+
+verification:
+  - "journalctl --user -u ada-ocb-eval.service --since '2026-12-05'
+    # shows score=10/10; next timer tick 18:20 +07 must also pass"
+  - "GET /cards?id=ada-ocb-eval-fixture  # column=done, request
+    archive-guard-keep-open status=open, no answer field"
+  - "git -C ~/CascadeProjects/ada-voice status -s tests/eval_ocb/
+    cases.yml  # ' M' until dispatch merge + pull, then clean"
