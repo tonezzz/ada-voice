@@ -1,4 +1,5 @@
 import httpx
+from zoneinfo import ZoneInfo
 import json
 import os
 import re
@@ -2410,6 +2411,76 @@ class DevinMergeAliasTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(key.startswith("spec/"))
 
 
+    async def test_devin_read_action_daily_today_count_job_id_prefix(self):
+        """sessions_today uses job_id prefix YYYYMMDD-HHMMSS + source==devin-dispatch,
+        NOT meta.ts."""
+        from backend.tool_runner.devin import _first
+
+        # Use real today in Asia/Bangkok: 2026-12-05
+        mock_today = datetime.now(ZoneInfo("Asia/Bangkok"))
+        today_prefix = mock_today.strftime("%Y%m%d")
+        today_str = mock_today.strftime("%Y-%m-%d")
+
+        # Simulate job ids with date prefixes matching today
+        mock_docs = [
+            # Jobs from today (2026-12-05) with source devin-dispatch
+            {"key": "20261205-120000-task1", "meta": {"source": ["devin-dispatch"], "kind": ["job"], "status": ["active"]}},
+            {"key": "20261205-143000-task2", "meta": {"source": ["devin-dispatch"], "kind": ["job"], "status": ["active"]}},
+            {"key": "20261205-090000-task3", "meta": {"source": ["devin-dispatch"], "kind": ["job"], "status": ["active"]}},
+            # Job from a different day with source devin-dispatch
+            {"key": "20260114-120000-task4", "meta": {"source": ["devin-dispatch"], "kind": ["job"], "status": ["active"]}},
+            # Job from non-devin-dispatch source
+            {"key": "other-key", "meta": {"source": ["something-else"], "kind": ["job"], "status": ["active"]}},
+        ]
+
+        self.runner.mddb.search_documents.return_value = mock_docs
+
+        out = await self.runner.execute("devin_read", {"action": "daily"})
+        self.assertTrue(out["ok"])
+        # Should count only jobs from today (2026-12-05), not other days
+        self.assertEqual(out["sessions_today"], 3),
+
+    async def test_devin_read_action_daily_awaiting_not_date_scoped(self):
+        """awaiting_user_input_count and awaiting_session_ids include jobs with
+        status == "awaiting-user" regardless of date."""
+        from backend.tool_runner.devin import _first
+
+        mock_docs = [
+            # Awaiting-user jobs (not date-scoped)
+            {"key": "20261205-120000-task1", "meta": {"source": ["devin-dispatch"], "kind": ["job"], "status": ["awaiting-user"]}},
+            {"key": "20260114-120000-task2", "meta": {"source": ["devin-dispatch"], "kind": ["job"], "status": ["awaiting-user"]}},
+            # Active job (not awaiting)
+            {"key": "20261205-090000-task3", "meta": {"source": ["devin-dispatch"], "kind": ["job"], "status": ["active"]}},
+        ]
+
+        self.runner.mddb.search_documents.return_value = mock_docs
+
+        out = await self.runner.execute("devin_read", {"action": "daily"})
+        self.assertTrue(out["ok"])
+        # Awaiting count should be 2 (both from different dates, not date-scoped)
+        self.assertEqual(out["awaiting_user_input_count"], 2)
+        self.assertEqual(len(out["awaiting_session_ids"]), 2)
+        # Both task ids should appear regardless of date
+        self.assertIn("20261205-120000-task1", out["awaiting_session_ids"])
+        self.assertIn("20260114-120000-task2", out["awaiting_session_ids"])
+
+    async def test_devin_read_action_daily_empty_result(self):
+        """Empty MDDB result returns ok=True with zero counts."""
+        self.runner.mddb.search_documents.return_value = []
+
+        out = await self.runner.execute("devin_read", {"action": "daily"})
+        self.assertTrue(out["ok"])
+        self.assertEqual(out["sessions_today"], 0)
+        self.assertEqual(out["awaiting_user_input_count"], 0)
+        self.assertEqual(out["awaiting_session_ids"], [])
+
+    async def test_devin_read_action_daily_mddb_failure(self):
+        """MDDB search failure returns ok=False with error."""
+        self.runner.mddb.search_documents.side_effect = Exception("mddb connection lost")
+
+        out = await self.runner.execute("devin_read", {"action": "daily"})
+        self.assertFalse(out["ok"])
+        self.assertIn("error", out)
 class ConfirmRearmOnInfraFailureTests(unittest.IsolatedAsyncioTestCase):
     """confirm-token-retry-expiry (sessions 38b18589b0 + 7a74536b32): a
     confirmed call that dies on transport consumed its grant, so the

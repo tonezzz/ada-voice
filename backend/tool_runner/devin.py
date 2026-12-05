@@ -79,9 +79,11 @@ class DevinMixin:
             return await asyncio.wait_for(
                 self.ada_devteam_review(request=request, title=title),
                 timeout=300)
+        if action == "daily":
+            return await self._devin_daily()
         raise ValueError(
             f"invalid action {action!r}: "
-            "expected status|jobs|pending|report|review")
+            "expected status|jobs|pending|report|review|daily")
 
     async def devin_dispatch(
         self, repo: str, task: str | None = None,
@@ -315,6 +317,84 @@ class DevinMixin:
             })
         out.sort(key=lambda j: j.get("ts") or "", reverse=True)
         return out
+
+    async def _devin_daily(self) -> dict[str, Any]:
+        """Devin daily summary — dispatched sessions today + awaiting-user jobs.
+
+        Reports:
+          - sessions_today: count of docs with meta.source == "devin-dispatch"
+            whose dispatch date (from job_id key prefix YYYYMMDD-HHMMSS) is today
+            in Asia/Bangkok.
+          - awaiting_user_input_count: count of jobs with status == "awaiting-user"
+            (NOT date-scoped, uses real job ids).
+          - awaiting_session_ids: list of job ids with status == "awaiting-user".
+          - date: today's date in Asia/Bangkok "YYYY-MM-DD".
+          - tz: "Asia/Bangkok".
+        On MDDB/runner failure returns {"ok": False, "error": "..."}.
+        """
+        if self.mddb is None:
+            return {"ok": False, "error": "mddb unavailable (guest mode)"}
+
+        from zoneinfo import ZoneInfo
+        from datetime import datetime
+
+        tz = ZoneInfo("Asia/Bangkok")
+        now_bangkok = datetime.now(tz)
+        date_str = now_bangkok.strftime("%Y-%m-%d")
+
+        # --- sessions_today: devin-dispatch docs whose dispatch date is today ---
+        try:
+            all_job_docs = await self.mddb.search_documents(
+                "ada-ha-bank-devin-handoff",
+                filter_meta={"kind": ["job"]},
+                limit=500,
+            )
+        except Exception as exc:
+            return {"ok": False, "error": f"mddb search failed: {exc}"}
+
+        sessions_today = 0
+        awaiting_user_input_count = 0
+        awaiting_session_ids: list[str] = []
+
+        for doc in all_job_docs:
+            meta = doc.get("meta") or {}
+            job_id = (_first(meta.get("job_id"))
+                      or (doc.get("key") or "").split("/", 1)[-1])
+            source = _first(meta.get("source")) or ""
+
+            # Check awaiting-user status (not date-scoped)
+            status_val = _first(meta.get("status")) or ""
+            if status_val.lower() == "awaiting-user":
+                awaiting_user_input_count += 1
+                awaiting_session_ids.append(job_id)
+
+            # Check sessions_today: source == "devin-dispatch" + dispatch date from job_id prefix
+            if source == "devin-dispatch":
+                # Derive dispatch date from job_id/key timestamp prefix (YYYYMMDD-HHMMSS...)
+                # e.g. "20260930-125800-something" -> dispatch date 2026-09-30
+                dispatch_date_prefix = ""
+                if job_id and len(job_id) >= 8:
+                    # The prefix format is YYYYMMDD-HHMMSS, take first 8 chars as YYYYMMDD
+                    prefix = job_id[:8]
+                    if prefix.isdigit() and len(prefix) == 8:
+                        try:
+                            dispatch_date = datetime(
+                                int(prefix[:4]), int(prefix[4:6]), int(prefix[6:8]),
+                                tzinfo=timezone.utc)
+                            dispatch_date_bangkok = dispatch_date.astimezone(tz)
+                            if dispatch_date_bangkok.strftime("%Y-%m-%d") == date_str:
+                                sessions_today += 1
+                        except (ValueError, IndexError):
+                            pass  # not a valid date prefix, skip
+
+        return {
+            "ok": True,
+            "sessions_today": sessions_today,
+            "awaiting_user_input_count": awaiting_user_input_count,
+            "awaiting_session_ids": awaiting_session_ids,
+            "date": date_str,
+            "tz": "Asia/Bangkok",
+        }
 
     async def devin_jobs(self, status: str | None = None,
                          limit: int = 30) -> list[dict[str, Any]]:

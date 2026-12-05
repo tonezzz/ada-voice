@@ -252,7 +252,7 @@ CMS_INSTRUCTIONS = (
 # strip the devin declarations and their instruction paragraph together.
 # tools-merge-devin-mcp (2026-10-05): 8 -> 2. The absorbed names
 # (devin_dispatch/devin_status/devin_followup/devin_job_report/
-# devin_pending/devin_jobs/devin_answer/ada_devteam_review) live on as
+# devin_pending/devin_jobs/devin_answer/ada_devteam_review/daily) live on as
 # tool_runner._ALIASES.
 DEVIN_TOOLS = {
     "devin", "devin_read",
@@ -751,6 +751,12 @@ DEVIN_INSTRUCTIONS = (
     "devin_read action='pending' lists jobs blocked waiting for the user's "
     "answer — when the user asks what needs their attention, or says a job is "
     "waiting, call it and read each job's question back with its short detail. "
+    "devin_read action='daily' reports Devin sessions dispatched today and "
+    "awaiting-user jobs — sessions_today counts docs with meta.source == "
+    "'devin-dispatch' whose dispatch date (from job_id prefix YYYYMMDD-HHMMSS) "
+    "is today in Asia/Bangkok; awaiting_user_input_count and "
+    "awaiting_session_ids list jobs with status == 'awaiting-user' (not "
+    "date-scoped). "
     "To deliver an answer: refine the user's reply into a self-contained "
     "instruction (the job sees only the text, not this conversation), read the "
     "refined text back, get an explicit yes, then call devin action='answer' "
@@ -2635,7 +2641,7 @@ def _builtin_declarations() -> list[dict[str, Any]]:
                 "properties": {
                     "action": {
                         "type": "string",
-                        "enum": ["status", "jobs", "pending", "report", "review"],
+                        "enum": ["status", "jobs", "pending", "report", "review", "daily"],
                         "description": "Read/report operation.",
                     },
                     "task_id": {
