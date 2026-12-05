@@ -47,26 +47,34 @@
 
 # Fixture card refs below must be LIVE board cards — once a card is
 # archived it drops out of /cards and every card-tool case fails
-# (ADA-0172/ADA-0174 rot, 2026-11-27; smoke moved to ADA-1110 same day).
+# (ADA-0172/ADA-0174 rot, 2026-11-27; ADA-1110 rot, 2026-12-04 — third
+# recurrence). The three card cases pin PERMANENT fixture card
+# ada-ocb-eval-fixture (ADA-1837): column=done + action.verified unset +
+# a permanently-open request, which is the archive-done cap-sweep
+# exemption by design (cap archive skips cards with unanswered
+# requests). Do NOT answer that request or move the card — if the
+# fixture ever dies, repoint all three cases to a new permanent fixture
+# in the same commit. Assertions check card identity (id+ref), not
+# card content, so ordinary card edits can't rot the eval either.
 
 - id: card-status-real-ref
-  prompt: "status of ADA-1110"
+  prompt: "status of ADA-1837"
   tools:
     - tool: ada_status
-      args: {card_reference: "ADA-1110"}
+      args: {card_reference: "ADA-1837"}
   expect:
-    answer_contains: ["ada-smoke-regressions-20261107", "ADA-1110"]
+    answer_contains: ["ada-ocb-eval-fixture", "ADA-1837"]
     answer_contains_any: [["review", "column"]]
     tools_used: [ada_status]
     max_elapsed_s: 10
 
 - id: card-context-pack
-  prompt: "give me the work context for ADA-1110"
+  prompt: "give me the work context for ADA-1837"
   tools:
     - tool: ada_card_context
-      args: {card_reference: "ADA-1110", max_files: 4}
+      args: {card_reference: "ADA-1837", max_files: 4}
   expect:
-    answer_contains: ["regression", "pack_markdown"]
+    answer_contains: ["pack_markdown", "ADA-1837"]
     answer_contains_any: [["mutations_performed"]]
     tools_used: [ada_card_context]
     max_elapsed_s: 15
@@ -103,10 +111,10 @@
     max_elapsed_s: 15
 
 - id: preflight-gates-readonly
-  prompt: "preflight ADA-1110 without dispatching"
+  prompt: "preflight ADA-1837 without dispatching"
   tools:
     - tool: ada_preflight
-      args: {card_reference: "ADA-1110", selection_confirmation: "ADA-1110"}
+      args: {card_reference: "ADA-1837", selection_confirmation: "ADA-1837"}
   expect:
     answer_contains: ["start_check", "dispatch_check", "required_fields"]
     answer_contains_any: [["verifier", "missing_fields"]]
