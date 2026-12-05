@@ -1,0 +1,109 @@
+# SSOT Job: gesture controls YOLO — re-dispatch verification + latch fix.
+# Card: rebuild-gesture-controls-using-yolo-190356 (kanban, OPS-1839).
+# Dispatch 25691205-190233, runner tony-dell, repo ada-voice.
+#
+# This is a re-dispatch of the same card processed on 2026-11-20
+# (dispatches 20261120-213624 + 20261120-215246, landed as ae425e0 +
+# d49f7d2 — see 2026-11-20-gesture-controls-yolo.yml). The feature is
+# merged on origin/main; this run verified the merged state and fixed
+# one latent state-machine bug found in review.
+
+title: >-
+  Desk-companion YOLO gesture controls — re-verified on main;
+  disable->enable no longer swallows the next palm_hold
+subtitle: >-
+  The wave/swipe/palm-hold/drop controller on the shared Hailo
+  yolov8s_pose / MoveNet stream was already shipped. Review found
+  per-hand latches (hold_fired) surviving a service disable, which ate
+  the first palm_hold after re-enable until the hand fully dropped.
+
+planning:
+  goal: |
+    Card note: "Investigate and prototype YOLO-based hand gesture
+    controls for desk-companion interaction." Investigation result:
+    already implemented and merged — this dispatch verifies and
+    hardens rather than rebuilds.
+  scope: |
+    Verified (all pre-existing on origin/main via d49f7d2):
+      - backend/gesture_controls.py — GestureController state machine
+        + GestureService on pose_service.results() (shared CameraHub
+        frame, no second camera consumer)
+      - backend/main.py — /ws/gesture, GET/PATCH /api/gestures
+      - frontend — status chip, settings toggle, swipe/palm-hold/drop
+        handlers over the existing panel machinery
+      - backend/tools.d/gesture_controls.py — status/enable/disable
+        with the standard confirm gate on mutations
+    Changed this session:
+      - backend/gesture_controls.py — new GestureController.reset()
+        clears state + every per-hand latch (samples, raised_since,
+        hold_fired, swipe_cooldown_until); GestureService.set_enabled
+        now calls it on disable instead of only clearing state/
+        armed_until
+      - tests/test_gesture_controls.py — regression test
+        test_set_enabled_clears_per_hand_latches (arm -> palm_hold ->
+        disable -> enable -> re-arm -> palm_hold must fire again)
+    Explicitly NOT done:
+      - new gesture vocabulary (finger-level gestures need hand
+        landmarks; yolov8s_pose emits 17 body keypoints only — that is
+        a model/pipeline change, not a controller change)
+      - chaba-side vcast/gesture apps (different repo)
+      - deploy/restart, push — forbidden for this dispatch
+  success_criteria:
+    - 'pre-existing gesture surface intact: 21->22 unit tests, frontend
+      contract, scenario yaml, tool-lint all green'
+    - 'disable->enable resets per-hand latches; palm_hold fires again
+      without requiring a full lower first'
+  risks:
+    - 'reset() also clears in-flight trajectory samples — intentional:
+      a disabled controller should not resume mid-gesture'
+  resources:
+    - pose stream: backend/posture.py PoseService.results()
+    - persistence: PostureStore.monitor_state["gesture_controls_settings"]
+  owner: tony
+  estimated_duration: 1 session
+
+processing:
+  status: done
+  started_at: "2026-12-05"
+  steps:
+    - id: 1
+      label: "card + history read"
+      status: done
+      notes: "same card ID already dispatched 2026-11-20 (attempt 2
+        succeeded); d49f7d2 confirmed ancestor of origin/main; no
+        commits touched the gesture path since"
+    - id: 2
+      label: "verify merged state"
+      status: done
+      notes: "test_gesture_controls 21 passed, frontend_contract +
+        scenarios 45 passed, tool-lint clean (75 declared, cap 116)"
+    - id: 3
+      label: "review for latent bugs"
+      status: done
+      notes: "reproduced latch leak: set_enabled(False) left
+        hold_fired/raised_since/swipe_cooldown latched; first
+        palm_hold after re-enable silently swallowed until a deep drop"
+    - id: 4
+      label: "fix + regression test + gates"
+      status: done
+      notes: "GestureController.reset() + service hook + 1 test;
+        22 passed, contract/scenario/tool-lint green"
+
+verification:
+  - cmd: 'python3 -m pytest tests/test_gesture_controls.py -x -q'
+    result: '22 passed (was 21; +1 latch regression test)'
+  - cmd: 'python3 -m pytest tests/test_frontend_contract.py tests/test_scenarios.py -x -q'
+    result: '45 passed'
+  - cmd: 'python3 -m pytest tests/test_scenarios.py -x -q -k gesture'
+    result: '1 passed'
+  - cmd: 'python3 scripts/tool-lint.py'
+    result: 'clean — 75 declared tools, cap 116'
+  - cmd: 'manual repro (pre-fix)'
+    result: 'arm -> palm_hold -> state/armed_until-only reset ->
+      re-arm -> hold produced zero events; post-fix fires palm_hold'
+
+artifacts:
+  code:
+    - backend/gesture_controls.py
+    - tests/test_gesture_controls.py
+  job: docs/ssot/jobs/ada/2026-12-05-gesture-controls-yolo-verify.yml
