@@ -221,6 +221,16 @@ class GestureController:
                 events.append(self._event(name, hand, now, dx=round(delta[0], 3)))
         return events
 
+    def reset(self) -> None:
+        """Drop all detection state — arm latches must not survive a disable."""
+        self.state = "idle"
+        self.armed_until = None
+        for hand_state in self._hands.values():
+            hand_state.samples.clear()
+            hand_state.raised_since = None
+            hand_state.hold_fired = False
+            hand_state.swipe_cooldown_until = 0.0
+
     def status(self, now: float | None = None) -> dict[str, Any]:
         now = time.monotonic() if now is None else now
         return {
@@ -257,8 +267,7 @@ class GestureService:
     def set_enabled(self, enabled: bool) -> dict[str, Any]:
         self.controller.enabled = bool(enabled)
         if not enabled:
-            self.controller.state = "idle"
-            self.controller.armed_until = None
+            self.controller.reset()
             if self._task:
                 self._task.cancel()
                 self._task = None

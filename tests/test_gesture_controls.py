@@ -265,6 +265,31 @@ class GestureServiceTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(queue.empty())
         service.unsubscribe(queue)
 
+    async def test_set_enabled_clears_per_hand_latches(self) -> None:
+        """hold_fired must not survive disable->enable and eat the next hold."""
+        service = GestureService(_FakePose([]), enabled=True)
+        controller = service.controller
+        for i, x in enumerate((0.45, 0.68, 0.45, 0.68)):
+            controller.process(person(right_wrist=(x, 0.25, 0.9)), now=i * 0.2)
+        self.assertEqual(controller.state, "armed")
+        fired = []
+        for i in range(10):
+            fired += controller.process(
+                person(right_wrist=(0.55, 0.25, 0.9)), now=1.0 + i * 0.2)
+        self.assertIn("palm_hold", [e["name"] for e in fired])
+        self.assertTrue(controller._hands["right"].hold_fired)
+        service.set_enabled(False)
+        service.set_enabled(True)
+        for i, x in enumerate((0.45, 0.68, 0.45, 0.68)):
+            controller.process(person(right_wrist=(x, 0.25, 0.9)), now=5.0 + i * 0.2)
+        self.assertEqual(controller.state, "armed")
+        fired = []
+        for i in range(10):
+            fired += controller.process(
+                person(right_wrist=(0.55, 0.25, 0.9)), now=6.0 + i * 0.2)
+        self.assertIn("palm_hold", [e["name"] for e in fired])
+        await service.stop()
+
     async def test_enabled_reads_saved_settings(self) -> None:
         store = _Store()
         store.saved["gesture_controls_settings"] = {"enabled": False}
