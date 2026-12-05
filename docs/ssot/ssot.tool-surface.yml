@@ -445,6 +445,7 @@ coverage_debt:
   - tasks_move
   - yt_cast_status
   - weather_station
+  - hotmail_mail
   - ada_sweep
   - ada_lesson
   - ada_adobe_stock

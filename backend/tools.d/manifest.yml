@@ -195,3 +195,11 @@ tools:
     policy: read
     secondary_allowed: true
     timeout_s: 10
+  # Tony's Hotmail Microsoft-365 account via chaba hotmail-graph.py
+  # (Graph OAuth2). owner_only — mailbox is personal/sensitive.
+  # Card hotmail-mailbox-consumer (ADA-1802) consumer (b).
+  hotmail_mail:
+    module: hotmail_mail
+    policy: owner_only
+    secondary_allowed: false
+    timeout_s: 90
