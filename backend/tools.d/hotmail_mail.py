@@ -40,8 +40,9 @@ DECLARATION = {
         "properties": {
             "action": {
                 "type": "string",
-                "enum": ["unread", "search", "read", "calendar",
-                         "tasks", "contacts", "files", "whoami"],
+                "enum": ["unread", "search", "read", "mark_read",
+                         "calendar", "tasks", "contacts", "files",
+                         "whoami"],
                 "description": "what to fetch",
             },
             "query": {
@@ -52,7 +53,7 @@ DECLARATION = {
             "message_id": {
                 "type": "string",
                 "description": "Graph message id returned by "
-                               "unread/search (action=read)",
+                               "unread/search (action=read or mark_read)",
             },
             "full": {
                 "type": "string",
@@ -94,6 +95,7 @@ _ACTION_ARGV = {
     "unread": ["mail-list", "--unread"],
     "search": ["mail-search"],
     "read": ["mail-read"],
+    "mark_read": ["mail-mark-read"],
     "calendar": ["calendar"],
     "tasks": ["tasks"],
     "contacts": ["contacts"],
@@ -127,12 +129,12 @@ def _build_argv(action: str, args: dict[str, Any]) -> list[str] | None:
         if not q:
             return None
         argv += [q, "-n", str(n)]
-    elif action == "read":
+    elif action in ("read", "mark_read"):
         mid = str(args.get("message_id") or "").strip()
         if not mid:
             return None
-        argv += [mid]
-        if str(args.get("full") or "").strip().lower() in ("yes", "true", "1"):
+        argv.append(mid)
+        if action == "read" and str(args.get("full") or "").strip().lower() in ("yes", "true", "1"):
             argv += ["--full", "--chars", "6000"]
     elif action == "calendar":
         argv += ["-n", str(n)]
@@ -234,6 +236,10 @@ def _shape(action: str, data: Any, args: dict[str, Any]) -> dict[str, Any]:
                     "size": i.get("size"),
                     "modified": i.get("lastModifiedDateTime"),
                 } for i in items]}
+    if action == "mark_read":
+        marked = (data.get("marked_read") or data.get("marked_unread")
+                  or []) if isinstance(data, dict) else []
+        return {"ok": True, "action": action, "marked": marked}
     if action == "whoami":
         if not isinstance(data, dict):
             return {"ok": False, "error": "unexpected whoami payload"}
