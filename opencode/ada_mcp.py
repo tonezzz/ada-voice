@@ -116,33 +116,6 @@ def _audit_dir() -> Path:
 
 mcp = FastMCP("ada-control")
 PENDING_NEXT_SELECTIONS: dict[str, tuple[str, float]] = {}
-
-RISK_TERMS = (
-    "deploy", "deployment", "production", "credential", "secret", "delete", "destructive",
-    "database", "install", "systemd", "service", "origin", "restore",
-    "timer", "rollout", "video", "render", "gpu", "mlx", "media",
-        "rerender", "prune", "compact", "wp", "wordpress", "upsert",
-)
-NEGATION_RE = re.compile(
-    r"\b(?:no|not|never|without|do\s+not|does\s+not|must\s+not|"
-    r"blocked|prohibited|forbidden)\b[^.!?]{0,80}$",
-    re.I,
-)
-
-
-def _positive_risk_terms(text: str) -> list[str]:
-    """Find affirmative risk terms while ignoring nearby prohibitions."""
-    found = []
-    lower = text.lower()
-    for term in RISK_TERMS:
-        for match in re.finditer(rf"\b{re.escape(term)}\b", lower):
-            prefix = lower[max(0, match.start() - 100):match.start()]
-            if not NEGATION_RE.search(prefix):
-                found.append(term)
-                break
-    return found
-
-
 def _selection_gate(card_reference: str, selection_token: str) -> str | None:
     """Bind a next-card plan to a card that was actually offered in the menu."""
     now = time.monotonic()
@@ -240,63 +213,19 @@ def _compact_cards(timeout: float | None = None) -> list[dict[str, Any]]:
 def _board_cards() -> list[dict[str, Any]]:
     """Projected all-card snapshot (~1MB, no comms) vs the 9MB full dump.
 
-    Uses fields= rather than compact=2 because board-api's compact=2 tier
-    drops action/requests/aliases, which find_card scoring, _pick_cards
-    and preflight gates all need.
+    Used only by the adobe-stock related-cards leg and reachability
+    checks — card resolution/ranking/gates moved server-side to
+    board-api /board/* (board_views). Uses fields= rather than
+    compact=2 because the projection keeps action/requests/aliases.
     """
     return _cards_payload(
         _get_json_cached(f"/cards?fields={_CARD_PROJECTED_FIELDS}&limit=1000")
     )
 
 
-def _cards() -> list[dict[str, Any]]:
-    payload = _get_json("/cards")
-    if not isinstance(payload, dict) or not isinstance(payload.get("cards"), list):
-        raise RuntimeError("board response did not contain a cards list")
-    return [c for c in payload["cards"] if isinstance(c, dict)]
-
-
-# Hydrated cards only ever read the last few comms (_safe_card tails to
-# 5, context text to _CONTEXT_MAX_COMMS=5) — comms_tail keeps the wire
-# payload small on chatty cards; board-api adds comms_total for free.
-_HYDRATE_COMMS_TAIL = 8
-
-
-def _fetch_card_full(card_id: Any,
-                     timeout: float | None = None) -> dict[str, Any] | None:
-    """Fetch one card's safe fields with a bounded comms tail."""
-    if card_id in (None, ""):
-        return None
-    path = (
-        f"/cards?id={urllib.parse.quote(str(card_id), safe='')}"
-        f"&fields={_CARD_FULL_FIELDS}&comms_tail={_HYDRATE_COMMS_TAIL}&limit=1"
-    )
-    payload = (_get_json_cached(path, ttl=60.0) if timeout is None
-               else _get_json_cached(path, ttl=60.0, timeout=timeout))
-    rows = _cards_payload(payload)
-    return rows[0] if rows else None
-
-
 def _card_action(card: dict[str, Any]) -> dict[str, Any]:
     action = card.get("action")
     return action if isinstance(action, dict) else {}
-
-
-def _is_manual_action(card: dict[str, Any]) -> bool:
-    """Human-only card — never runner-dispatchable.
-
-    Same predicate as the queue sweep's `manual_only` leg: an explicit
-    action.type == manual, or a runner verdict reporting that the type is
-    unknown (which is how a manual card surfaces in the queue projection).
-    Read-only: no card mutation, no gate side effects.
-    """
-    if str(_card_action(card).get("type") or "").lower() == "manual":
-        return True
-    blocked = card.get("blocked")
-    if isinstance(blocked, dict):
-        return any("unknown type 'manual'" in str(v).lower()
-                   for v in blocked.values())
-    return False
 
 
 def _request_open(request: Any) -> bool:
@@ -306,6 +235,77 @@ def _request_open(request: Any) -> bool:
     return request.get("status") not in ("answered", "closed")
 
 
+def _card_action_state(card: dict[str, Any]) -> tuple[str, str]:
+    """(action.status, runner) — runner '' when the card is unclaimed."""
+    a = _card_action(card)
+    claim = card.get("claim") if isinstance(card.get("claim"), dict) else {}
+    runner = str(a.get("runner") or claim.get("runner")
+                 or claim.get("host") or "")
+    return str(a.get("status") or "idle"), runner
+
+
+def _board_get(view: str, params: dict[str, Any] | None = None,
+               timeout: float = 20) -> Any:
+    """GET a computed board view — the phase-2 thin doors
+    (board-api /board/*, backed by scripts/board/board_views.py)."""
+    qs = ""
+    if params:
+        qs = "?" + urllib.parse.urlencode(
+            {k: v for k, v in params.items() if v is not None})
+    return _get_json(f"/board/{view}{qs}", timeout=timeout)
+
+
+def find_card(reference: str) -> dict[str, Any]:
+    """Resolve a card through the canonical server-side resolver
+    (board-api /board/resolve -> board_views.resolve_card: exact
+    id/ref/alias, title substring, scored token overlap)."""
+    needle = (reference or "").strip()
+    if not needle:
+        raise ValueError("card reference is required")
+    try:
+        data = _board_get("resolve", {"ref": needle})
+    except urllib.error.HTTPError as exc:
+        detail = ""
+        try:
+            detail = str(json.loads(exc.read() or b"{}").get("error") or "")
+        except Exception:
+            pass
+        raise LookupError(detail or f"no board card matched {needle!r}") from exc
+    except Exception as exc:
+        raise LookupError(f"board resolve failed for {needle!r}: {exc}") from exc
+    card = data.get("card") if isinstance(data, dict) else None
+    if not isinstance(card, dict) or not card.get("id"):
+        raise LookupError(f"no board card matched {needle!r}")
+    return card
+
+
+def _safe_card(card: dict[str, Any]) -> dict[str, Any]:
+    """Project the agent-facing card shape — idempotent: the /board/*
+    doors already return this shape (comms_tail/comms_total, no comms)."""
+    if "comms_tail" in card:
+        comms = card.get("comms_tail") or []
+        total = card.get("comms_total")
+        if total is None:
+            total = len(comms)
+    else:
+        comms = (card.get("comms") or [])[-5:]
+        total = card.get("comms_total")
+        if total is None:
+            total = len(card.get("comms") or [])
+    return {
+        "id": card.get("id"),
+        "ref": card.get("ref"),
+        "title": card.get("title"),
+        "column": card.get("column"),
+        "priority": card.get("priority"),
+        "updated": card.get("updated"),
+        "brief": card.get("brief"),
+        "spec": card.get("spec"),
+        "action": _card_action(card),
+        "requests": card.get("requests") or [],
+        "comms_tail": comms,
+        "comms_total": total,
+    }
 def _terms(text: str) -> set[str]:
     raw = re.findall(r"[a-z0-9][a-z0-9_-]{2,}", text.lower())
     terms = set(raw)
@@ -512,9 +512,6 @@ def recall_memory(query: str, deadline: float | None = None) -> dict[str, Any]:
             sessions = []
             errors.append(f"devin-session:{local_exc}")
     return {"query": query, "lessons": lessons, "devin_sessions": sessions, "errors": errors}
-
-
-
 def _excerpt_window(content: str, query: str, width: int = 1200) -> str:
     """Return ~width chars centered on the best query-term match.
 
@@ -860,8 +857,6 @@ def _ssot_doc_provenance(doc: dict[str, Any]) -> dict[str, Any]:
         "freshness": _ssot_timestamp(freshness),
         "status": _ssot_meta_first(meta, "status") or "unknown",
     }
-
-
 def _adobe_stock_index_root() -> Path:
     """Return the bounded workspace or read-only GDrive index directory."""
     default_gdrive = Path("/data/gdrive/ada-nest-adobe-stock/indexes")
@@ -1139,321 +1134,24 @@ def build_adobe_stock_reuse_report(
 def verification_code(evidence: dict[str, Any]) -> str:
     digest = hashlib.sha256(json.dumps(evidence, sort_keys=True, ensure_ascii=True).encode()).hexdigest()[:12].upper()
     return f"ADA-VFY-{digest}"
-
-
-def _backlog_cards() -> list[dict[str, Any]]:
-    fields = "id,title,brief,spec,column,priority,ref,updated,action,requests"
-    query = urllib.parse.urlencode({
-        "column": "backlog",
-        "fields": fields,
-        "limit": "1000",
-    })
-    payload = _get_json(f"/cards?{query}")
-    if not isinstance(payload, dict) or not isinstance(payload.get("cards"), list):
-        raise RuntimeError("board response did not contain projected cards")
-    return [c for c in payload["cards"] if isinstance(c, dict)]
-
-
-def _rank_next_cards(cards: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Rank safe, actionable backlog cards without mutating board state."""
-    priority_points = {"high": 30, "medium": 20, "low": 10}
-    safe_terms = ("test", "docs", "schema", "readonly", "read-only", "report", "opencode", "ada")
-    ranked = []
-    for card in cards:
-        action = _card_action(card)
-        status = str(action.get("status") or "").lower()
-        if status in {"done", "running", "claimed", "idle", "held", "failed"}:
-            continue
-        if str(card.get("column") or "").lower() != "backlog":
-            continue
-        if not (card.get("brief") or card.get("spec")):
-            continue
-        card_id = str(card.get("id") or "")
-        card_ref = card.get("ref")
-        if not card_ref:
-            continue
-        title = str(card.get("title") or "")
-        if title.lower().startswith("scenario fixture"):
-            continue
-        # Automated health/CMS cards need triage, not direct Ada/OpenCode
-        # execution. Require a durable human-facing ref before recommending.
-        if not card_ref and (
-            card_id.startswith("cms-auto-") or card_id.startswith("audit-auto-")
-        ):
-            continue
-        text = " ".join(str(card.get(k) or "") for k in ("title", "brief", "spec")).lower()
-        score = priority_points.get(str(card.get("priority") or "").lower(), 0)
-        reasons = []
-        blockers = []
-        if score:
-            reasons.append(f"priority={card.get('priority')}")
-        if len(str(card.get("brief") or card.get("spec") or "")) >= 80:
-            score += 15
-            reasons.append("self-contained brief")
-        if any(term in text for term in ("test", "verify", "schema", "docs")):
-            score += 15
-            reasons.append("checkable artifact/test shape")
-        if any(term in text for term in safe_terms):
-            score += 5
-            reasons.append("fits bounded Ada/OpenCode lane")
-        if _positive_risk_terms(text):
-            score -= 35
-            blockers.append("risk keyword requires human/policy gate")
-        if any(term in text for term in ("fixed", "completed", "closed", "already resolved")):
-            score -= 50
-            blockers.append("title suggests the work may already be resolved; verify before selecting")
-        if card.get("requests"):
-            score -= 25
-            blockers.append("open decision/request")
-        if str(action.get("type") or "").lower() == "manual":
-            score -= 15
-            blockers.append("manual action, not dispatchable")
-        if not card.get("brief"):
-            score -= 10
-            blockers.append("thin brief")
-        ranked.append({
-            "id": card_id,
-            "ref": card_ref,
-            "selection_value": card_ref or card_id,
-            "title": card.get("title"),
-            "priority": card.get("priority"),
-            "score": score,
-            "reasons": reasons,
-            "blockers": blockers,
-            "recommended_command": f"/ada preflight {card_ref or card_id}",
-        })
-    ordered = sorted(ranked, key=lambda x: (-x["score"], str(x.get("ref") or x["id"])))
-    safe = [candidate for candidate in ordered if not candidate["blockers"]]
-    return (safe or ordered)[:5]
-
-
-_CARD_STOPWORDS = frozenset({
-    "a", "an", "and", "are", "as", "at", "be", "been", "but", "by",
-    "can", "could", "did", "do", "does", "for", "from", "had", "has",
-    "have", "how", "i", "if", "in", "into", "is", "it", "its", "me",
-    "my", "no", "not", "of", "on", "or", "our", "please", "should",
-    "the", "their", "them", "then", "there", "these", "they", "this",
-    "to", "too", "up", "us", "was", "we", "were", "what", "when",
-    "where", "which", "who", "why", "will", "with", "would", "you",
-    "your", "about", "after", "again", "all", "also", "any", "because",
-    "before", "being", "between", "both", "each", "few", "get", "got",
-    "just", "like", "more", "most", "now", "off", "one", "only",
-    "other", "out", "over", "own", "same", "some", "such", "than",
-    "that", "card", "cards", "status", "project",
-})
-
-
-def _card_aliases(card: dict[str, Any]) -> set[str]:
-    raw = card.get("aliases") or []
-    if isinstance(raw, str):
-        raw = [raw]
-    return {str(a).strip().lower() for a in raw if str(a).strip()}
-
-
-def _card_text(card: dict[str, Any]) -> str:
-    return " ".join(
-        str(card.get(k) or "")
-        for k in ("id", "ref", "title", "brief", "spec")
-    ).lower()
-
-
-def _reference_tokens(reference: str) -> list[str]:
-    return [
-        t for t in re.findall(r"[a-z0-9]+", reference.lower())
-        if len(t) > 1 and t not in _CARD_STOPWORDS
-    ]
-
-
-def _ambiguity_error(reference: str, matches: list[dict[str, Any]]) -> LookupError:
-    options = "; ".join(
-        f"{c.get('ref') or c.get('id')} ({c.get('title')})"
-        for c in matches[:5]
-    )
-    return LookupError(
-        f"card reference {reference!r} matched {len(matches)} cards: {options}"
-    )
-
-
-def _hydrate_card(row: dict[str, Any]) -> dict[str, Any]:
-    """Return the full single-card record; fall back to the index row."""
-    full = _fetch_card_full(row.get("id"))
-    return full if full is not None else row
-
-
-def find_card(reference: str) -> dict[str, Any]:
-    """Resolve a card by exact id/ref/alias, title substring, then scored
-    natural-language token overlap. Ambiguous matches list candidates so the
-    caller can retry with an exact ref.
-
-    Resolution runs against the compact index first (id/ref only, ~0.6s),
-    then the projected snapshot for aliases/title/token matching (~2s), and
-    hydrates the winner with a single-card fetch — avoiding the 9MB/16s
-    full /cards dump that used to blow the MCP client timeout.
-    """
-    needle = reference.strip().lower()
-    if not needle:
-        raise ValueError("card reference is required")
-
-    def ids(row: dict[str, Any]) -> set[str]:
-        return {str(row.get("id", "")).lower(), str(row.get("ref", "")).lower()}
-
-    compact = _compact_cards()
-    exact = [c for c in compact if needle in ids(c)]
-    if len(exact) == 1:
-        return _hydrate_card(exact[0])
-    if len(exact) > 1:
-        raise _ambiguity_error(reference, exact)
-
-    cards = _board_cards()
-    exact = [
-        c for c in cards
-        if needle in ids(c) or needle in _card_aliases(c)
-    ]
-    if len(exact) == 1:
-        return _hydrate_card(exact[0])
-    if len(exact) > 1:
-        raise _ambiguity_error(reference, exact)
-
-    titled = [
-        c for c in cards
-        if needle in str(c.get("title", "")).lower()
-    ]
-    if len(titled) == 1:
-        return _hydrate_card(titled[0])
-    if len(titled) > 1:
-        raise _ambiguity_error(reference, titled)
-
-    tokens = _reference_tokens(reference)
-    if tokens:
-        scored = []
-        for c in cards:
-            haystack = _card_text(c)
-            hits = sum(
-                1 for t in tokens
-                if re.search(rf"\b{re.escape(t)}\b", haystack)
-            )
-            if hits:
-                scored.append((hits, c))
-        if scored:
-            best = max(hits for hits, _ in scored)
-            tops = [c for hits, c in scored if hits == best]
-            if len(tops) == 1:
-                return _hydrate_card(tops[0])
-            raise _ambiguity_error(reference, tops)
-
-    raise LookupError(f"no board card matched {reference!r}")
-
-
-def _safe_card(card: dict[str, Any]) -> dict[str, Any]:
-    """Keep receipts useful without returning arbitrary card internals."""
-    return {
-        "id": card.get("id"),
-        "ref": card.get("ref"),
-        "title": card.get("title"),
-        "column": card.get("column"),
-        "priority": card.get("priority"),
-        "updated": card.get("updated"),
-        "brief": card.get("brief"),
-        "spec": card.get("spec"),
-        "action": _card_action(card),
-        "requests": card.get("requests") or [],
-        "comms_tail": (card.get("comms") or [])[-5:],
-        "comms_total": (
-            card["comms_total"] if "comms_total" in card
-            else len(card.get("comms") or [])
-        ),
-    }
-
-
-def _context_card(reference: str, deadline: float) -> dict[str, Any]:
-    """Resolve one card through board-api projected reads for context packs.
-
-    Uses the compact board projection to map id/ref/title to a card id, then
-    fetches only the fields `_safe_card` needs. This avoids the legacy full
-    `/cards` dump inside an MCP request budget.
-
-    Goes through the shared snapshot helpers (`_compact_cards`,
-    `_fetch_card_full`) instead of raw `_get_json` so a pack issued right
-    after other board reads reuses warm snapshots — during a board-api
-    slow spell the uncached refetches used to burn the whole 8s pack
-    deadline and drop the card leg (idc02 smoke flake, 2026-11-27).
-    """
-    needle = reference.strip()
-    if not needle:
-        raise ValueError("card reference is required")
-    lowered = needle.lower()
-
-    def remaining() -> float:
-        return max(0.5, deadline - time.monotonic())
-
-    # /cards?id= matches the card `id` only, never `ref` — probing it with
-    # a ref-shaped needle (ADA-1110, OPS-0222, ...) is a guaranteed miss
-    # that still costs a fetch inside the deadline.
-    if not re.match(r"^[A-Za-z]+-\d+$", needle):
-        exact = _fetch_card_full(needle, timeout=remaining())
-        if exact is not None:
-            return exact
-
-    rows = _compact_cards(timeout=remaining())
-    exact = [
-        row for row in rows
-        if lowered in {str(row.get("id") or "").lower(), str(row.get("ref") or "").lower()}
-    ]
-    if len(exact) > 1:
-        raise _ambiguity_error(reference, exact)
-    titled = [row for row in rows if lowered in str(row.get("title") or "").lower()]
-    if len(titled) > 1 and not exact:
-        raise _ambiguity_error(reference, titled)
-    candidate = exact[0] if exact else (titled[0] if titled else None)
-    if candidate is None:
-        raise LookupError(f"no board card matched {reference!r}")
-    return _fetch_card_full(candidate.get("id"), timeout=remaining()) or candidate
-
-
-def build_plan(card: dict[str, Any]) -> dict[str, Any]:
-    return {
-        "ok": True,
-        "operation": "plan",
-        "card": _safe_card(card),
-        "recommended_stages": [
-            "read current board, repo, executor, and artifact contracts",
-            "define canonical job-envelope schema and lifecycle transitions",
-            "define result bundle and independent verifier contract",
-            "write tests and examples without changing live services",
-            "review with an independent executor before implementation",
-        ],
-        "allowed_scope": ["planning", "schema", "documentation", "tests", "examples"],
-        "blocked_without_approval": ["live service changes", "credentials", "merge", "deploy", "self-modifying Ada runtime"],
-        "next_safe_action": "produce a design artifact and acceptance checklist",
-    }
-
-
-def build_handoff_preview(card: dict[str, Any]) -> dict[str, Any]:
-    return {
-        "operation": "handoff-preview",
-        "card": {"id": card.get("id"), "ref": card.get("ref"), "title": card.get("title")},
-        "envelope": {
-            "card_id": card.get("id"),
-            "task_class": "bounded development",
-            "objective": card.get("brief"),
-            "requirements": ["preserve board truth", "use an isolated worktree", "produce durable artifacts"],
-            "executor": "devin-or-opencode-after-review",
-            "allowed_paths": ["design docs", "schema", "tests", "examples"],
-            "verify": ["schema validation", "unit tests", "independent review"],
-            "approval_required": ["dispatch", "merge", "deploy", "self-modification"],
-            "timeout_s": 900,
-        },
-        "mutations_performed": [],
-        "next_safe_action": "review this preview, then explicitly dispatch through the board workflow",
-    }
-
-
 def _run(command: list[str]) -> tuple[int, str]:
     try:
         result = subprocess.run(command, cwd=WORKSPACE, capture_output=True, text=True, timeout=10)
         return result.returncode, (result.stdout + result.stderr).strip()[:1200]
     except Exception as exc:
         return 1, str(exc)
+
+
+def build_plan(card: dict[str, Any]) -> dict[str, Any]:
+    """Server-computed plan view (board-api /board/plan)."""
+    ref = card.get("ref") or card.get("id")
+    return _board_get("plan", {"ref": ref})
+
+
+def build_handoff_preview(card: dict[str, Any]) -> dict[str, Any]:
+    """Server-computed handoff preview (board-api /board/handoff)."""
+    ref = card.get("ref") or card.get("id")
+    return _board_get("handoff", {"ref": ref})
 
 
 def _plan(card_reference: str, include_memory: bool = False) -> dict[str, Any]:
@@ -1472,8 +1170,6 @@ def _plan(card_reference: str, include_memory: bool = False) -> dict[str, Any]:
     plan["requires_native_followup"] = True
     plan["next_menu"] = ["Handoff preview", "Choose another card", "Stop"]
     return plan
-
-
 @mcp.tool()
 def ada_plan(card_reference: str, selection_confirmation: str = "", selection_token: str = "") -> str:
     """Read a card after exact native-menu confirmation; memory is deferred."""
@@ -1647,14 +1343,13 @@ def ada_status(card_reference: str) -> str:
         return json.dumps({"ok": True, "operation": "status", "card": _safe_card(card)}, ensure_ascii=False, indent=2)
     except Exception as exc:
         return json.dumps({"ok": False, "operation": "status", "error": str(exc), "board_api": BOARD_API})
-
-
 @mcp.tool()
 def ada_next_card() -> str:
     """Rank the safest valuable backlog cards for Tony to review next."""
     try:
-        cards = _backlog_cards()
-        candidates = _rank_next_cards(cards)
+        data = _board_get("next")
+        candidates = data.get("cards") if isinstance(data, dict) else []
+        candidates = candidates if isinstance(candidates, list) else []
         PENDING_NEXT_SELECTIONS.clear()
         for candidate in candidates:
             ref = str(candidate.get("ref") or candidate.get("id")).lower()
@@ -1694,72 +1389,6 @@ def ada_handoff_preview(card_reference: str, plan_confirmation: str = "") -> str
 
 
 _PICK_STRATEGIES = ("sweep", "high-value", "stale", "queue")
-_CARD_PRIORITY_RANK = {"high": 3, "medium": 2, "low": 1}
-
-
-def _card_updated_ts(card: dict[str, Any]) -> datetime:
-    raw = str(card.get("updated") or card.get("created") or "")
-    for fmt in ("%Y-%m-%d %H:%M", "%Y-%m-%dT%H:%M:%S", "%Y-%m-%d"):
-        try:
-            return datetime.strptime(raw[:16], fmt).replace(tzinfo=timezone.utc)
-        except ValueError:
-            continue
-    return datetime.now(timezone.utc)
-
-
-def _card_actionable(card: dict[str, Any]) -> bool:
-    """Not finished, not waiting on a human, not already owned."""
-    if card.get("column") in ("done", "archive"):
-        return False
-    for r in card.get("requests") or []:
-        if _request_open(r):
-            return False
-    if _card_action(card).get("status") in ("claimed", "running"):
-        return False
-    return True
-
-
-def _pick_cards(strategy: str, days: int, limit: int) -> list[dict[str, Any]]:
-    """Score actionable cards for one strategy; returns best-first rows."""
-    now = datetime.now(timezone.utc)
-    scored: list[tuple[dict[str, Any], str, tuple]] = []
-    for card in _board_cards():
-        if not _card_actionable(card):
-            continue
-        age = (now - _card_updated_ts(card)).days
-        col = card.get("column") or "backlog"
-        if strategy == "queue":
-            if _card_action(card).get("status") == "queued":
-                if _is_manual_action(card):
-                    # ADA-0189: still selectable for context/planning, but
-                    # never advertise a manual card as runner work.
-                    scored.append((card, "human-only (manual action) "
-                                        "— not runner-dispatchable", (0,)))
-                else:
-                    scored.append((card, "queued for dispatch", (0,)))
-        elif strategy == "stale":
-            if col == "doing" and age >= days:
-                scored.append((card, f"doing, idle {age}d", (age,)))
-        elif strategy == "sweep":
-            scored.append((
-                card,
-                f"{col}, untouched {age}d",
-                (1 if col == "doing" else 0, age),
-            ))
-        elif strategy == "high-value":
-            rank = _CARD_PRIORITY_RANK.get(
-                str(card.get("priority") or "").lower(), 0)
-            if rank:
-                scored.append((
-                    card,
-                    f"priority {card.get('priority')}, untouched {age}d",
-                    (rank, age),
-                ))
-    if strategy in ("sweep", "high-value", "stale"):
-        scored.sort(key=lambda t: t[2], reverse=True)
-    return [{"card": c, "why": w} for c, w, _ in scored[:limit]]
-
-
 @mcp.tool()
 def ada_card_pick(strategy: str = "sweep", limit: int = 3, days: int = 7) -> str:
     """Pick actionable board cards by strategy; read-only, issues tokens.
@@ -1779,9 +1408,16 @@ def ada_card_pick(strategy: str = "sweep", limit: int = 3, days: int = 7) -> str
                 "operation": "card-pick",
                 "error": f"strategy must be one of {list(_PICK_STRATEGIES)}",
             }, ensure_ascii=False, indent=2)
-        picks = _pick_cards(strategy, days, max(1, min(int(limit), 10)))
+        data = _board_get("pick", {
+            "strategy": strategy,
+            "limit": max(1, min(int(limit), 10)),
+            "days": int(days),
+        })
+        rows = data.get("candidates") if isinstance(data, dict) else []
+        picks = []
         PENDING_NEXT_SELECTIONS.clear()
-        for pick in picks:
+        for row in rows if isinstance(rows, list) else []:
+            pick = {"card": row.get("card") or {}, "why": row.get("why")}
             card = pick["card"]
             ref = str(card.get("ref") or card.get("id") or "").lower()
             if ref:
@@ -1790,10 +1426,10 @@ def ada_card_pick(strategy: str = "sweep", limit: int = 3, days: int = 7) -> str
                 PENDING_NEXT_SELECTIONS[ref] = (token, time.monotonic() + 900)
             # Machine-readable companion to the human-only `why` label;
             # non-manual picks keep their previous response shape.
-            if strategy == "queue" and _is_manual_action(card):
+            if row.get("human_only"):
                 pick["human_only"] = True
                 pick["dispatchable"] = False
-            pick["card"] = _safe_card(card)
+            picks.append(pick)
         return json.dumps({
             "ok": True,
             "operation": "card-pick",
@@ -1810,325 +1446,24 @@ def ada_card_pick(strategy: str = "sweep", limit: int = 3, days: int = 7) -> str
             "ok": False, "operation": "card-pick", "error": str(exc),
             "board_api": BOARD_API,
         }, ensure_ascii=False, indent=2)
-
-
-_SWEEP_CARD_FIELDS = (
-    "id,ref,title,column,updated,priority,action,action_status,requests"
-)
-
-
-def _sweep_now() -> datetime:
-    return datetime.now(ZoneInfo("Asia/Bangkok"))
-
-
-def _sweep_age_hours(card: dict[str, Any], now: datetime) -> float | None:
-    raw = str(card.get("updated") or card.get("created") or "")
-    for fmt, length in (
-        ("%Y-%m-%d %H:%M", 16),
-        ("%Y-%m-%dT%H:%M:%S", 19),
-        ("%Y-%m-%d", 10),
-    ):
-        try:
-            updated = datetime.strptime(raw[:length], fmt).replace(
-                tzinfo=ZoneInfo("Asia/Bangkok"))
-            return max(0.0, (now - updated).total_seconds() / 3600)
-        except ValueError:
-            continue
-    return None
-
-
-def _sweep_failure_class(result: str) -> tuple[str, str]:
-    lower = result.lower()
-    if "lane_envelope" in lower or "unstaged dispatch is held" in lower:
-        return (
-            "admission_blocked",
-            "stage the declared lane envelope before retrying",
-        )
-    if "failed_precondition" in lower:
-        return (
-            "executor_precondition",
-            "inspect the executor/account gate; do not blind-retry",
-        )
-    if "exit=" in lower or "failed with result" in lower:
-        return (
-            "runner_failed",
-            "inspect the worktree/artifact before deciding whether to resume",
-        )
-    return (
-        "failure_needs_review",
-        "inspect the card and its linked artifacts before taking action",
-    )
-
-
-def _sweep_active_ids(queue: dict[str, Any]) -> set[str]:
-    active_ids: set[str] = set()
-    for row in queue.get("claimed", []):
-        if isinstance(row, dict) and row.get("id"):
-            active_ids.add(str(row["id"]))
-    for host in (queue.get("hosts") or {}).values():
-        if not isinstance(host, dict):
-            continue
-        for row in host.get("active", []):
-            if isinstance(row, dict) and row.get("id"):
-                active_ids.add(str(row["id"]))
-    return active_ids
-
-
-def _sweep_item(
-    card: dict[str, Any],
-    active_ids: set[str],
-    window_hours: int,
-    now: datetime,
-) -> dict[str, Any] | None:
-    action = _card_action(card)
-    status = str(action.get("status") or card.get("action_status") or "").lower()
-    age = _sweep_age_hours(card, now)
-    is_active = str(card.get("id") or "") in active_ids
-    request_rows = card.get("requests")
-    if not isinstance(request_rows, list):
-        request_rows = [request_rows] if request_rows else []
-    open_requests = [
-        request for request in request_rows
-        if _request_open(request)
-    ]
-    category = ""
-    next_step = ""
-    failure_class = ""
-
-    if status in ("running", "claimed"):
-        if not is_active:
-            category = "active_missing_from_queue"
-            next_step = "reconcile the runner unit before changing the card"
-        elif age is not None and age >= window_hours:
-            category = "long_running_but_active"
-            next_step = "verify live progress; do not interrupt an active runner"
-        else:
-            return None
-    elif status == "failed":
-        failure_class, next_step = _sweep_failure_class(
-            str(action.get("result") or action.get("last_failure") or ""))
-        category = f"failed_{failure_class}"
-    elif status == "done" and card.get("column") == "doing":
-        category = "done_still_in_doing"
-        next_step = "verify the declared artifact, then move to review"
-    elif status == "queued":
-        if not is_active:
-            category = "queued_missing_from_queue"
-            next_step = "check queue eligibility and runner verdicts"
-        else:
-            return None
-    elif card.get("column") == "doing" and age is not None and age >= window_hours:
-        category = "stale_doing_without_active_action"
-        next_step = "inspect current work before re-queueing or moving"
-    elif open_requests:
-        category = "awaiting_human"
-        next_step = "resolve the existing card request before dispatch or closeout"
-    else:
-        return None
-
-    if open_requests and status not in ("running", "claimed"):
-        next_step += "; do not re-queue until answered"
-
-    return {
-        "id": str(card.get("id") or "")[:120],
-        "ref": str(card.get("ref") or "")[:32],
-        "title": str(card.get("title") or "")[:160],
-        "column": str(card.get("column") or "")[:24],
-        "action_status": status or "none",
-        "action_type": str(action.get("type") or "")[:32],
-        "updated": str(card.get("updated") or "")[:32],
-        "age_hours": round(age, 1) if age is not None else None,
-        "time_bucket": (
-            "stale" if age is not None and age >= window_hours else "recent"
-        ),
-        "runner": str(action.get("runner") or "")[:80],
-        "category": category,
-        "failure_class": failure_class or None,
-        "failure_noted_at": (
-            action.get("sweep", {}).get("failed_noted")
-            if isinstance(action.get("sweep"), dict) else None
-        ),
-        "open_request_count": len(open_requests),
-        "active_in_queue": is_active,
-        "next_safe_step": next_step,
-    }
-
-
-def _sweep_queue_items(queue: dict[str, Any]) -> list[dict[str, Any]]:
-    items = []
-    for card in queue.get("queued", []):
-        if not isinstance(card, dict):
-            continue
-        action = _card_action(card)
-        blocked = card.get("blocked")
-        blocked = blocked if isinstance(blocked, dict) else {}
-        manual = (
-            str(action.get("type") or "").lower() == "manual"
-            or any("unknown type 'manual'" in str(v).lower()
-                   for v in blocked.values())
-        )
-        if not manual and card.get("eligible"):
-            continue
-        items.append({
-            "id": str(card.get("id") or "")[:120],
-            "ref": str(card.get("ref") or "")[:32],
-            "title": str(card.get("title") or "")[:160],
-            "column": str(card.get("column") or "backlog")[:24],
-            "action_status": "queued",
-            "action_type": str(action.get("type") or "")[:32],
-            "category": "manual_only" if manual else "queued_blocked",
-            "blocked_hosts": list(blocked.keys())[:20],
-            "next_safe_step": (
-                "keep manual or define a supported executor; do not dispatch"
-                if manual else
-                "inspect runner verdicts; do not re-queue blindly"
-            ),
-        })
-    return items
-
-
-def _sweep_active_items(queue: dict[str, Any]) -> list[dict[str, Any]]:
-    items = []
-    host_active: dict[str, dict[str, Any]] = {}
-    for host_name, host in (queue.get("hosts") or {}).items():
-        if not isinstance(host, dict):
-            continue
-        for row in host.get("active", []):
-            if isinstance(row, dict) and row.get("id"):
-                active_row = dict(row)
-                active_row.setdefault("host", host_name)
-                host_active[str(row["id"])] = active_row
-
-    for row in queue.get("claimed", []):
-        if not isinstance(row, dict) or not row.get("id"):
-            continue
-        card_id = str(row["id"])
-        host_row = host_active.pop(card_id, None)
-        status = str(row.get("status") or "").lower()
-        confirmed_active = bool(host_row) or (
-            bool(row.get("unit")) and status in ("running", "claimed")
-        )
-        evidence = {**row, **(host_row or {})}
-        items.append({
-            "id": card_id[:120],
-            "ref": str(evidence.get("ref") or "")[:32],
-            "title": str(evidence.get("title") or "")[:160],
-            "host": str(evidence.get("host") or "")[:80],
-            "unit": str(evidence.get("unit") or "")[:160],
-            "started_at": evidence.get("at"),
-            "status": str(evidence.get("status") or row.get("status") or "claimed")[:24],
-            "category": (
-                "active_in_queue" if confirmed_active else "claim_without_active_unit"
-            ),
-            "next_safe_step": (
-                "leave running; inspect only if progress stalls"
-                if confirmed_active else
-                "reconcile the claim/start state; no active unit is reported"
-            ),
-        })
-    for card_id, row in host_active.items():
-        items.append({
-            "id": card_id[:120],
-            "ref": str(row.get("ref") or "")[:32],
-            "title": str(row.get("title") or "")[:160],
-            "host": str(row.get("host") or "")[:80],
-            "unit": str(row.get("unit") or "")[:160],
-            "started_at": row.get("at"),
-            "status": str(row.get("status") or "running")[:24],
-            "category": "active_in_queue",
-            "next_safe_step": "leave running; inspect only if progress stalls",
-        })
-    return items
-
-
 @mcp.tool()
 def ada_kanban_sweep(window_hours: int = 24, limit: int = 50) -> str:
     """Read-only, evidence-first snapshot of stuck Kanban work.
 
-    Reads one queue snapshot and one projected `doing` slice. Failed and
-    completed-but-stuck cards remain visible regardless of age; window_hours
-    marks old active/idle work as stale. The tool never changes cards,
-    retries jobs, contacts providers, or inspects host services.
+    Computed server-side by board-api /board/sweep (board_views) over one
+    queue snapshot and the doing slice. Failed and completed-but-stuck
+    cards remain visible regardless of age; window_hours marks old
+    active/idle work as stale. The tool never changes cards, retries
+    jobs, contacts providers, or inspects host services.
     """
     try:
         hours = max(1, min(int(window_hours), 168))
         cap = max(1, min(int(limit), 100))
-        queue = _get_json_cached("/queue")
-        if (
-            not isinstance(queue, dict)
-            or not isinstance(queue.get("queued"), list)
-            or not isinstance(queue.get("claimed"), list)
-            or not isinstance(queue.get("hosts"), dict)
-        ):
-            raise ValueError("board-api /queue response has an invalid shape")
-
-        path = (
-            "/cards?column=doing&fields="
-            f"{urllib.parse.quote(_SWEEP_CARD_FIELDS, safe=',')}"
-            "&limit=1000"
-        )
-        payload = _get_json_cached(path)
-        if not isinstance(payload, dict) or not isinstance(payload.get("cards"), list):
-            raise ValueError("board-api /cards response has an invalid shape")
-
-        now = _sweep_now()
-        active_ids = _sweep_active_ids(queue)
-        items = _sweep_queue_items(queue)
-        for card in payload["cards"]:
-            if isinstance(card, dict):
-                item = _sweep_item(card, active_ids, hours, now)
-                if item:
-                    items.append(item)
-        items.sort(key=lambda item: (
-            0 if item["category"].startswith("failed_") else 1,
-            -(item.get("age_hours") or 0),
-        ))
-        total = len(items)
-        hosts = queue["hosts"]
-        active_items = _sweep_active_items(queue)
-        source_truncated = bool(payload.get("truncated"))
-        category_counts: dict[str, int] = {}
-        for item in items:
-            category = item["category"]
-            category_counts[category] = category_counts.get(category, 0) + 1
-        return json.dumps({
-            "ok": True,
-            "operation": "kanban-sweep",
-            "snapshot_at": now.isoformat(timespec="seconds"),
-            "window_hours": hours,
-            "queue": {
-                "queued": len(queue["queued"]),
-                "claimed": len(queue["claimed"]),
-                "fresh_hosts": sum(
-                    1 for h in hosts.values()
-                    if isinstance(h, dict) and not h.get("stale", True)
-                ),
-                "stale_hosts": sum(
-                    1 for h in hosts.values()
-                    if isinstance(h, dict) and h.get("stale", True)
-                ),
-            },
-            "counts": {
-                "attention_items": total,
-                "returned": min(total, cap),
-                "truncated": total > cap or source_truncated,
-                "by_category": category_counts,
-            },
-            "doing_cards_scanned": len(payload["cards"]),
-            "doing_cards_total": payload.get("total", len(payload["cards"])),
-            "source_truncated": source_truncated,
-            "items": items[:cap],
-            "active": active_items[:cap],
-            "active_count": sum(
-                1 for item in active_items if item["category"] == "active_in_queue"
-            ),
-            "active_truncated": len(active_items) > cap,
-            "mutations_performed": [],
-            "next_safe_action": (
-                "inspect each item against its artifact; use board-api only "
-                "after a human-approved decision"
-            ),
-        }, ensure_ascii=False, indent=2)
+        return json.dumps(_board_get(
+            "sweep",
+            {"window_hours": hours, "limit": cap},
+            timeout=30,
+        ), ensure_ascii=False, indent=2)
     except Exception as exc:
         return json.dumps({
             "ok": False,
@@ -2139,112 +1474,6 @@ def ada_kanban_sweep(window_hours: int = 24, limit: int = 50) -> str:
         }, ensure_ascii=False, indent=2)
 
 
-_CONTEXT_PATH_RE = re.compile(
-    r"(?:^|[\s'\"(])((?:docs|scripts|integrations|stacks|apps|tests|"
-    r"opencode|\.github|reports)/[\w./~:@+-]+)")
-_CONTEXT_FILE_RE = re.compile(
-    r"(?:^|[\s'\"(])([\w.+-]+\.(?:py|mjs|js|ts|sh|yml|yaml|md|json|php))")
-_DONE_HINTS_RE = re.compile(
-    r"(verif|done|deploy|expect|must|should|gate|check|test|confirm)",
-    re.IGNORECASE)
-_CONTEXT_MAX_COMMS = 5
-
-
-def _context_card_text(card: dict[str, Any]) -> str:
-    parts = [card.get("brief") or "", card.get("spec") or ""]
-    for c in (card.get("comms") or [])[-_CONTEXT_MAX_COMMS:]:
-        parts.append(str(c.get("text") if isinstance(c, dict) else c) or "")
-    for r in card.get("requests") or []:
-        if isinstance(r, dict):
-            parts.append(str(r.get("ask") or ""))
-            parts.append(str(r.get("answer") or ""))
-        else:
-            parts.append(str(r))
-    return "\n".join(parts)
-
-
-def _context_files(text: str, root: Path, max_files: int) -> list[Path]:
-    """Path-shaped tokens that exist under the workspace, deduped."""
-    seen, found = set(), []
-    for m in _CONTEXT_PATH_RE.finditer(text):
-        p = m.group(1).rstrip(".,;:)]")
-        f = root / p
-        if f.is_file() and p not in seen:
-            seen.add(p)
-            found.append(f)
-    for m in _CONTEXT_FILE_RE.finditer(text):
-        name = m.group(1)
-        if "/" in name:
-            continue
-        for f in list(root.glob(f"**/{name}"))[:1]:
-            rel = str(f.relative_to(root))
-            if rel not in seen:
-                seen.add(rel)
-                found.append(f)
-    return found[:max_files]
-
-
-def _context_done_condition(card: dict[str, Any]) -> str:
-    spec = (card.get("spec") or "").replace("\n", " ")
-    hinted = [s.strip() for s in re.split(r"(?<=[.;:])\s+", spec)
-              if _DONE_HINTS_RE.search(s)]
-    if hinted:
-        return hinted[-1]
-    brief = (card.get("brief") or "").strip()
-    return (brief[:200] if brief
-            else "(no explicit done-condition — derive one from spec "
-                 "before starting)")
-
-
-def _context_pack(card: dict[str, Any], root: Path,
-                  max_files: int = 8, head: int = 40) -> str:
-    text = _context_card_text(card)
-    files = _context_files(text, root, max_files)
-    md = [f"# Card {card.get('ref') or card.get('id')}: {card.get('title')}", ""]
-    md.append(f"- id: `{card.get('id')}`  ref: `{card.get('ref')}`")
-    md.append(f"- column: `{card.get('column')}`  "
-              f"priority: `{card.get('priority')}`")
-    if card.get("brief"):
-        md += ["", "## Brief", "", card["brief"]]
-    if card.get("spec"):
-        md += ["", "## Spec (verbatim)", "", card["spec"]]
-    open_reqs = [r for r in (card.get("requests") or []) if _request_open(r)]
-    if open_reqs:
-        md += ["", "## Open requests (needs human input first)"]
-        for r in open_reqs:
-            if not isinstance(r, dict):
-                md.append(f"- {r}")
-                continue
-            md.append(f"- {r.get('ask')} "
-                      f"(options: {', '.join(r.get('options') or [])})")
-    comms = [c for c in (card.get("comms") or [])[-_CONTEXT_MAX_COMMS:]]
-    if comms:
-        md += ["", "## Recent comms"]
-        for c in comms:
-            if isinstance(c, dict):
-                body = str(c.get("text") or "")
-                md.append(f"- `{c.get('at')}` {c.get('from')}: "
-                          f"{body[:300]}{'…' if len(body) > 300 else ''}")
-            else:
-                md.append(f"- {str(c)[:300]}")
-    for f in files:
-        try:
-            lines = f.read_text(errors="replace").splitlines()[:head]
-        except OSError:
-            continue
-        md += ["", f"### {f.relative_to(root)}", "", "```",
-               "\n".join(lines), "```"]
-    md += ["", "## Gates & conventions", "",
-           "- Work in a dispatch worktree; never edit the live checkout.",
-           "- Card mutations go through board-api, never card-YAML edits.",
-           "- Push via scripts/git-safe-push.sh; open a PR, let CI gate.",
-           "- Verify real state before asserting done.",
-           "- No secrets in chat/commits; never print token values.",
-           "", "## Done-condition (synthesized — check before finishing)",
-           "", _context_done_condition(card)]
-    return "\n".join(md)
-
-
 @mcp.tool()
 def ada_card_context(card_reference: str, max_files: int = 8) -> str:
     """Build a compact work pack for one card; read-only.
@@ -2252,15 +1481,19 @@ def ada_card_context(card_reference: str, max_files: int = 8) -> str:
     Card fields + open requests + recent comms + workspace files
     referenced by the card + gates + a synthesized done-condition.
     The pack is sized to start an opencode session without the whole board.
+    Computed server-side by board-api /board/context (card-context.py).
     """
     try:
-        card = find_card(card_reference)
-        pack = _context_pack(card, WORKSPACE, max(0, min(int(max_files), 12)))
+        data = _board_get("context", {
+            "ref": card_reference,
+            "max_files": max(0, min(int(max_files), 12)),
+        })
         return json.dumps({
             "ok": True,
             "operation": "card-context",
-            "card": _safe_card(card),
-            "pack_markdown": pack,
+            "card": data.get("card") if isinstance(data, dict) else None,
+            "pack_markdown": (data.get("context_markdown")
+                              if isinstance(data, dict) else "") or "",
             "mutations_performed": [],
             "next_safe_action": (
                 "work the pack in this session, verify the done-condition, "
@@ -2272,9 +1505,6 @@ def ada_card_context(card_reference: str, max_files: int = 8) -> str:
             "ok": False, "operation": "card-context", "error": str(exc),
             "board_api": BOARD_API,
         }, ensure_ascii=False, indent=2)
-
-
-
 @mcp.tool()
 def ada_context_pack(
     query: str,
@@ -2304,7 +1534,7 @@ def ada_context_pack(
         ref = (card_reference or "").strip()
         if ref:
             try:
-                card = _safe_card(_context_card(ref, deadline))
+                card = _safe_card(find_card(ref))
             except Exception as exc:
                 errors.append(f"card:{exc}")
 
@@ -2392,7 +1622,6 @@ def ada_context_pack(
             "board_api": BOARD_API,
             "mutations_performed": [],
         }, ensure_ascii=False, indent=2)
-
 @mcp.tool()
 def ada_ssot_get(collection: str, key: str, selector: str = "", max_chars: int = 12000) -> str:
     """Fetch one allowlisted SSOT document by collection/key after discovery.
@@ -2620,22 +1849,6 @@ def ada_ssot_search(query: str, collection: str = "", limit: int = 10) -> str:
             "error": str(exc)[:300],
             "mutations_performed": [],
         }, ensure_ascii=False, indent=2)
-
-
-READ_ONLY_PROFILES = {"ops-readonly", "ssot-research", "mddb-sequence", "storage-dryrun"}
-
-
-def _resolved_verifier(action: dict[str, Any]) -> str | None:
-    """Resolve a verifier from an explicit card field or a trusted profile."""
-    explicit = action.get("verify") or action.get("verifier")
-    if explicit:
-        return str(explicit)
-    profile = str(action.get("agent_profile") or action.get("profile") or "").strip()
-    if action.get("executor") == "opencode" and profile in READ_ONLY_PROFILES:
-        return f"profile:{profile}"
-    return None
-
-
 @mcp.tool()
 def ada_preflight(
     card_reference: str,
@@ -2661,62 +1874,21 @@ def ada_preflight(
                 "next_safe_action": "use only a card and token from the current native candidate menu",
             }, ensure_ascii=False, indent=2)
 
-        card = find_card(card_reference)
-        action = _card_action(card)
-        text = " ".join(str(card.get(k) or "") for k in ("title", "brief", "spec")).lower()
-        risky = _positive_risk_terms(text)
-        start_gates = {
-            "card_found": True,
-            "backlog": card.get("column") == "backlog",
-            "no_open_requests": not bool(card.get("requests")),
-            "safe_scope": not bool(risky),
-            "typed_dispatch_available": False,
-        }
-        required = ("type", "repo", "executor", "model", "profile", "target_host", "artifact")
-        aliases = {"profile": ("profile", "agent_profile"), "artifact": ("artifact", "output_artifact")}
-        missing = [
-            field for field in required
-            if not any(action.get(name) for name in aliases.get(field, (field,)))
-        ]
-        verifier = _resolved_verifier(action)
-        if not verifier:
-            missing.append("verifier")
-        dispatch = {
-            "ok": not missing,
-            "required_fields": list(required) + ["verifier"],
-            "missing_fields": sorted(set(missing)),
-            "resolved_verifier": verifier,
-            "typed_dispatch_available": False,
-            "approval_required": True,
-        }
-        workflow_id = f"ada-preflight-{secrets.token_urlsafe(12)}"
-        ready = all(start_gates.values()) and dispatch["ok"]
-        return json.dumps({
-            "ok": True,
-            "operation": "preflight",
-            "workflow_id": workflow_id,
-            "card": _safe_card(card),
-            "plan": _plan(card_reference),
-            "handoff": build_handoff_preview(card),
-            "start_check": {
-                "ok": all(start_gates.values()),
-                "gates": start_gates,
-                "risk_terms": risky,
-                "executor": action.get("executor") or "not declared",
-            },
-            "dispatch_check": dispatch,
-            "ready_for_dispatch": ready,
-            "mutations_performed": [],
-            "requires_native_followup": True,
-            "next_menu": (
-                ["Approve dispatch", "Revise", "Stop"]
-                if ready else ["Review preflight", "Revise", "Stop"]
-            ),
-            "next_safe_action": (
-                "typed dispatch is not wired; review the receipt and stop"
-                if not ready else "require explicit approval before dispatch"
-            ),
-        }, ensure_ascii=False, indent=2)
+        receipt = _board_get("preflight", {"ref": card_reference}, timeout=30)
+        if not isinstance(receipt, dict):
+            raise RuntimeError("board-api /board/preflight returned an invalid shape")
+        # The receipt's plan leg is the fast (memory-deferred) variant,
+        # matching the historical _plan(card_reference) output.
+        plan = receipt.get("plan")
+        if isinstance(plan, dict):
+            plan.setdefault("memory", {
+                "deferred": True,
+                "next_tool": "ada_memory_search",
+                "reason": "fast plan path; memory is opt-in",
+            })
+            plan["requires_native_followup"] = True
+            plan["next_menu"] = ["Handoff preview", "Choose another card", "Stop"]
+        return json.dumps(receipt, ensure_ascii=False, indent=2)
     except Exception as exc:
         return json.dumps({"ok": False, "operation": "preflight", "error": str(exc), "board_api": BOARD_API})
 
@@ -2733,313 +1905,20 @@ def ada_start_check(card_reference: str, handoff_confirmation: str = "") -> str:
                 "expected": card_reference,
                 "next_safe_action": "show the handoff decision menu before retrying",
             }, ensure_ascii=False, indent=2)
-        card = find_card(card_reference)
-        action = _card_action(card)
-        text = " ".join(str(card.get(k) or "") for k in ("title", "brief", "spec")).lower()
-        risky = _positive_risk_terms(text)
-        gates = {
-            "card_found": True,
-            "backlog": card.get("column") == "backlog",
-            "no_open_requests": not bool(card.get("requests")),
-            "safe_scope": not bool(risky),
-            "typed_dispatch_available": False,
-        }
-        return json.dumps({
-            "ok": all(gates.values()) and not risky,
-            "operation": "start-check",
-            "card": _safe_card(card),
-            "gates": gates,
-            "risk_terms": risky,
-            "executor": action.get("executor") or "not declared",
-            "approval_required": True,
-            "mutations_performed": [],
-            "next_safe_action": (
-                "typed dispatch is not wired; keep the card review-ready and "
-                "do not dispatch from this tool"
-            ),
-        }, ensure_ascii=False, indent=2)
+        return json.dumps(_board_get("start-check", {"ref": card_reference}),
+                          ensure_ascii=False, indent=2)
     except Exception as exc:
         return json.dumps({"ok": False, "operation": "start-check", "error": str(exc), "board_api": BOARD_API})
-
-
-_DISPATCH_REQUIRED = ("type", "repo", "executor", "model", "profile",
-                      "target_host", "artifact")
-_DISPATCH_ALIASES = {"profile": ("profile", "agent_profile"),
-                     "artifact": ("artifact", "output_artifact")}
-
-
-def _dispatch_missing(action: dict[str, Any]) -> list[str]:
-    """Fields ada_dispatch_check requires — shared by draft/stage."""
-    missing = [f for f in _DISPATCH_REQUIRED
-               if not any(action.get(n)
-                          for n in _DISPATCH_ALIASES.get(f, (f,)))]
-    if not _resolved_verifier(action):
-        missing.append("verifier")
-    return sorted(set(missing))
-
-
-def _card_action_state(card: dict[str, Any]) -> tuple[str, str]:
-    """(action.status, runner) — runner '' when the card is unclaimed."""
-    a = _card_action(card)
-    claim = card.get("claim") if isinstance(card.get("claim"), dict) else {}
-    runner = str(a.get("runner") or claim.get("runner")
-                 or claim.get("host") or "")
-    return str(a.get("status") or "idle"), runner
 
 
 @mcp.tool()
 def ada_dispatch_check(card_reference: str) -> str:
     """Validate the typed dispatch envelope without creating a job."""
     try:
-        card = find_card(card_reference)
-        action = _card_action(card)
-        missing = _dispatch_missing(action)
-        state, runner = _card_action_state(card)
-        live = state in ("queued", "running")
-        return json.dumps({
-            "ok": not missing,
-            "operation": "dispatch-check",
-            "card": {"id": card.get("id"), "ref": card.get("ref"), "title": card.get("title")},
-            "required_fields": list(_DISPATCH_REQUIRED) + ["verifier"],
-            "missing_fields": missing,
-            "action_status": state,
-            "runner": runner or None,
-            "blocked": live,
-            "blocked_reason": ("card is claimed/running — do not queue "
-                               "or re-stage until the attempt ends"
-                               if live else None),
-            "typed_dispatch_available": False,
-            "approval_required": True,
-            "mutations_performed": [],
-            "envelope_tool": ("ada_envelope_draft" if missing else None),
-            "next_safe_action": (
-                "call ada_envelope_draft for the missing fields, review "
-                "the payload, then ada_envelope_stage with confirmed=true "
-                "after explicit approval; this check never mutates"
-            ),
-        }, ensure_ascii=False, indent=2)
+        return json.dumps(_board_get("dispatch-check", {"ref": card_reference}),
+                          ensure_ascii=False, indent=2)
     except Exception as exc:
         return json.dumps({"ok": False, "operation": "dispatch-check", "error": str(exc), "board_api": BOARD_API})
-
-
-# --- staged OpenCode dispatch envelopes --------------------------------
-# Mirror of the runner's S3 staged-dispatch admission
-# (runner-agent.S3_STAGED_PROFILES + prepare_profile_dispatch): only
-# these profiles on stage S3 / target idc02 can be admitted today, so
-# the draft builder offers exactly them. Values mirror
-# evals/opencode-lane/profiles/<id>/profile.yml on chaba master and the
-# live envelopes on ada-ocb-free-lane-workflow-pilot /
-# ada-docs-search-drift. The runner re-validates the envelope at claim
-# (lint_envelope + check_envelope), so drift fails closed — held, never
-# misrouted.
-_STAGED_TARGET_HOST = "idc02"
-_LANE_PROFILE_DEFAULT = {"free_lane": "ops-readonly"}
-# action keys board-api's /card write door accepts (mirror of
-# board-api.ACTION_KEYS) — status/runner/task_id/attempts stay
-# board-owned and are never caller-settable.
-_ENVELOPE_ACTION_KEYS = (
-    "type", "repo", "host", "labels", "button", "model", "executor",
-    "agent_profile", "profile", "target_host", "artifact", "task_class",
-    "prompt", "expect", "lane", "subject_host", "llm_key_alias",
-    "lane_envelope", "nlm_notebook", "nlm_source_file",
-    "nlm_source_text", "nlm_source_url")
-
-_STAGED_PROFILES: dict[str, dict[str, Any]] = {
-    "ops-readonly": {
-        "task_classes": ("read_only", "report"),
-        "providers": ("litellm", "opencode"),
-        "models": (
-            "litellm/agent-local",
-            "litellm/gemini-3.5-flash-lite", "litellm/gemini-3.5-flash",
-            "litellm/or-free-nemotron-nano", "litellm/or-free-nemotron-ultra",
-            "litellm/or-free-nemotron-35",
-            "litellm/or-gemini-3.5-flash-lite", "litellm/or-gemini-3.5-flash",
-            "opencode/big-pickle", "opencode/deepseek-v4.1-flash-free",
-            "opencode/mimo-v2.6-flash-free"),
-        "artifact_dirs": ("evals/opencode-lane/out/", "reports/"),
-        "artifact_schema": ("evals/opencode-lane/profiles/ops-readonly/"
-                            "fixture/task.yaml #contract.required_fields"),
-        "verifier": {"type": "held_out_py",
-                     "ref": "evals/opencode-lane/profiles/ops-readonly/"
-                            "fixture/verify.py"},
-        "max_retries": 1,
-        "default_model": "litellm/gemini-3.5-flash-lite",
-    },
-    "ssot-research": {
-        "task_classes": ("read_only", "report"),
-        "providers": ("litellm", "opencode"),
-        "models": (
-            "litellm/gemini-3.5-flash-lite", "litellm/gemini-3.5-flash",
-            "litellm/ollama-qwen38b-kkmac",
-            "litellm/or-free-nemotron-ultra", "litellm/or-free-nemotron-35",
-            "opencode/big-pickle", "opencode/deepseek-v4.1-flash-free",
-            "opencode/mimo-v2.6-flash-free"),
-        "artifact_dirs": ("evals/opencode-lane/out/", "reports/"),
-        "artifact_schema": ("evals/opencode-lane/profiles/ssot-research/"
-                            "fixture/task.yaml #contract.required_fields"),
-        "verifier": {"type": "held_out_py",
-                     "ref": "evals/opencode-lane/profiles/ssot-research/"
-                            "fixture/verify.py"},
-        "max_retries": 1,
-        "default_model": "litellm/gemini-3.5-flash-lite",
-    },
-    "storage-dryrun": {
-        "task_classes": ("read_only", "report"),
-        "providers": ("litellm",),
-        "models": ("litellm/gemini-3.5-flash-lite",
-                   "litellm/gemini-3.5-flash"),
-        "artifact_dirs": ("evals/opencode-lane/out/", "reports/"),
-        "artifact_schema": ("evals/opencode-lane/profiles/storage-dryrun/"
-                            "fixture/task.yaml #contract.required_fields"),
-        "verifier": {"type": "held_out_py",
-                     "ref": "evals/opencode-lane/profiles/storage-dryrun/"
-                            "fixture/verify.py"},
-        "max_retries": 0,
-        "default_model": "litellm/gemini-3.5-flash-lite",
-    },
-}
-
-
-def _artifact_dir_for(art: str, dirs: tuple) -> str | None:
-    for d in dirs:
-        if art.startswith(d):
-            return d
-    return None
-
-
-def _build_staged_action(card: dict[str, Any],
-                         provided: dict[str, Any],
-                         ) -> tuple[dict[str, Any], list[str], list[str]]:
-    """Merge caller fields over the card's existing action and grow a
-    complete lane_envelope for the admitted staged profiles.
-    Returns (payload, problems, notes). payload carries board-api
-    ACTION_KEYS only — lifecycle fields stay board-owned."""
-    cid = str(card.get("id") or "")
-    merged = {k: v for k, v in _card_action(card).items()
-              if k in _ENVELOPE_ACTION_KEYS}
-    problems: list[str] = []
-    notes: list[str] = []
-    unknown = sorted(set(provided) - set(_ENVELOPE_ACTION_KEYS))
-    for k in unknown:
-        notes.append(f"ignored non-action field {k!r}")
-    for k, v in provided.items():
-        if k in _ENVELOPE_ACTION_KEYS:
-            merged[k] = v
-    if "lane_envelope" in provided:
-        notes.append("caller-supplied lane_envelope replaced by the "
-                     "generated staged envelope")
-
-    executor = str(merged.get("executor") or "").strip()
-    lane = str(merged.get("lane") or "").strip()
-    profile = str(merged.get("agent_profile")
-                  or merged.get("profile") or "").strip()
-    if not executor:
-        if profile in _STAGED_PROFILES or lane in _LANE_PROFILE_DEFAULT:
-            executor = "opencode"
-            merged["executor"] = executor
-            notes.append("executor defaulted to opencode for the staged "
-                         "profile lane")
-        else:
-            problems.append(
-                "action.executor required — staged OpenCode dispatch "
-                "needs executor=opencode plus a resolvable profile")
-    if executor == "opencode":
-        if not profile:
-            profile = _LANE_PROFILE_DEFAULT.get(lane, "")
-            if profile:
-                merged["agent_profile"] = profile
-                notes.append(f"profile resolved from lane {lane!r}: "
-                             f"{profile}")
-        merged["agent_profile"] = profile or merged.get("agent_profile")
-        spec = _STAGED_PROFILES.get(profile)
-        if spec is None:
-            problems.append(
-                f"profile {profile or '(none)'} is not admitted for "
-                f"staged dispatch — admitted: "
-                f"{sorted(_STAGED_PROFILES)}")
-        else:
-            merged.setdefault("type", "dispatch")
-            model = str(merged.get("model")
-                        or spec["default_model"]).strip()
-            provider = (model.split("/", 1)[0] if "/" in model
-                        else "devin")
-            if model not in spec["models"]:
-                problems.append(
-                    f"model {model!r} is not allowed for profile "
-                    f"{profile}")
-            if provider not in spec["providers"]:
-                problems.append(
-                    f"provider {provider!r} is not allowed for profile "
-                    f"{profile}")
-            merged["model"] = model
-            th = str(merged.get("target_host") or "").strip()
-            if not th:
-                th = _STAGED_TARGET_HOST
-                merged["target_host"] = th
-                notes.append(f"target_host defaulted to {_STAGED_TARGET_HOST} "
-                             "(the only host admitted for staged S3 "
-                             "dispatch today)")
-            elif th != _STAGED_TARGET_HOST:
-                problems.append(
-                    f"target_host {th!r} is not admitted — staged S3 "
-                    f"dispatch currently requires {_STAGED_TARGET_HOST}")
-            art = str(merged.get("artifact")
-                      or merged.get("output_artifact") or "").strip()
-            if not art:
-                problems.append(
-                    "action.artifact required — a repo-relative path "
-                    "under " + "/".join(spec["artifact_dirs"]))
-            elif (art.startswith("/") or ".." in art.split("/")
-                  or _artifact_dir_for(art, spec["artifact_dirs"])
-                  is None):
-                problems.append(
-                    f"artifact {art!r} must be a safe repo-relative "
-                    "path under " + "/".join(spec["artifact_dirs"]))
-            tc = str(merged.get("task_class") or "read_only").strip()
-            if tc not in ("read_only", "report"):
-                problems.append(
-                    "opencode task_class must be read_only or report")
-            elif tc not in spec["task_classes"]:
-                problems.append(
-                    f"task_class {tc!r} not admitted for profile "
-                    f"{profile}")
-            merged["task_class"] = tc
-            if not merged.get("repo"):
-                problems.append("action.repo required (dispatch "
-                                "whitelist: chaba, ada-voice, ...)")
-            art_dir = (_artifact_dir_for(art, spec["artifact_dirs"])
-                       or spec["artifact_dirs"][0])
-            merged["lane_envelope"] = {
-                "id": f"s3-{cid}-{profile}"[:80],
-                "card": cid,
-                "task_class": tc,
-                "stage": "S3",
-                "target_host": _STAGED_TARGET_HOST,
-                "executor": "opencode",
-                "profile": profile,
-                "model": model,
-                "provider": provider,
-                "unattended": True,
-                "mcp_allowlist": [],
-                "allowed_paths": [art_dir],
-                "artifact": {"path": art,
-                             "schema": spec["artifact_schema"]},
-                "verifier": dict(spec["verifier"]),
-                "escalation": {
-                    "on_fail": "manual",
-                    "allowed_on_fail": ["manual", "devin",
-                                        "retry_then_manual", "hold"],
-                    "max_retries": spec["max_retries"],
-                },
-                "rollback": {"kind": "none"},
-                "heartbeat": {"required": True, "stale_s": 300},
-                "timeout_s": 420,
-            }
-    elif executor:
-        notes.append(f"executor {executor!r} does not use "
-                     "lane_envelope — staged envelope not generated")
-    return ({k: v for k, v in merged.items()
-             if k in _ENVELOPE_ACTION_KEYS}, problems, notes)
 
 
 @mcp.tool()
@@ -3053,37 +1932,14 @@ def ada_envelope_draft(card_reference: str,
     staged profiles. Review the returned payload, then pass it to
     ada_envelope_stage."""
     try:
-        card = find_card(card_reference)
+        return json.dumps(_board_get("envelope-draft", {
+            "ref": card_reference,
+            "action": json.dumps(action or {}),
+        }, timeout=30), ensure_ascii=False, indent=2)
     except Exception as exc:
         return json.dumps({"ok": False, "operation": "envelope-draft",
                            "error": str(exc),
                            "mutations_performed": []})
-    payload, problems, notes = _build_staged_action(card, action or {})
-    missing = _dispatch_missing(payload)
-    state, runner = _card_action_state(card)
-    ok = not problems and not missing
-    return json.dumps({
-        "ok": ok,
-        "operation": "envelope-draft",
-        "card": {"id": card.get("id"), "ref": card.get("ref"),
-                 "title": card.get("title")},
-        "action_status": state,
-        "runner": runner or None,
-        "action": payload,
-        "missing_fields": missing,
-        "problems": problems,
-        "notes": notes,
-        "admitted_profiles": sorted(_STAGED_PROFILES),
-        "staged_target_host": _STAGED_TARGET_HOST,
-        "next_safe_action": (
-            "review the action payload; on approval call "
-            "ada_envelope_stage with the same action and "
-            "confirmed=true — it writes the envelope AND queues the "
-            "card in one board-api call" if ok else
-            "fix missing_fields/problems and re-draft; nothing was "
-            "written"),
-        "mutations_performed": [],
-    }, ensure_ascii=False, indent=2)
 
 
 @mcp.tool()
@@ -3119,8 +1975,18 @@ def ada_envelope_stage(card_reference: str,
                                  "it ends"),
             "mutations_performed": [],
         }, ensure_ascii=False, indent=2)
-    payload, problems, notes = _build_staged_action(card, action or {})
-    missing = _dispatch_missing(payload)
+    draft = _board_get("envelope-draft", {
+        "ref": card.get("ref") or card.get("id"),
+        "action": json.dumps(action or {}),
+    }, timeout=30)
+    payload = draft.get("action") if isinstance(draft, dict) else {}
+    payload = payload if isinstance(payload, dict) else {}
+    problems = draft.get("problems") if isinstance(draft, dict) else []
+    problems = problems if isinstance(problems, list) else []
+    missing = draft.get("missing_fields") if isinstance(draft, dict) else []
+    missing = missing if isinstance(missing, list) else []
+    notes = draft.get("notes") if isinstance(draft, dict) else []
+    notes = notes if isinstance(notes, list) else []
     cid = str(card.get("id") or "")
     if not confirmed:
         return json.dumps({
@@ -3162,8 +2028,12 @@ def ada_envelope_stage(card_reference: str,
                            "mutations_performed": []})
     try:
         fresh = find_card(card_reference)
-        verify_missing = _dispatch_missing(_card_action(fresh))
-        v_state, _v_runner = _card_action_state(fresh)
+        check = _board_get("dispatch-check",
+                           {"ref": fresh.get("ref") or fresh.get("id")})
+        verify_missing = (check.get("missing_fields")
+                          if isinstance(check, dict) else None)
+        v_state = (check.get("action_status")
+                   if isinstance(check, dict) else None)
     except Exception:
         verify_missing, v_state = None, None
     staged_ok = verify_missing == []
@@ -3184,8 +2054,6 @@ def ada_envelope_stage(card_reference: str,
             "board accepted the write but verification read-back was "
             "incomplete — check ada_status before retrying"),
     }, ensure_ascii=False, indent=2)
-
-
 @mcp.tool()
 def ada_spend_summary() -> str:
     """Read the published LiteLLM spend ledger without provider credentials."""
@@ -3390,44 +2258,21 @@ def ada_wiki_extension(
             "error": str(exc),
             "mutations": [],
         }, ensure_ascii=False, indent=2)
-
-
 def _open_requests(card: dict) -> list:
     return [r for r in (card.get("requests") or [])
             if isinstance(r, dict) and r.get("status") != "answered"]
-
-
 @mcp.tool()
 def ada_attention(oldest: int = 5) -> str:
     """List what needs Tony: cards with unanswered requests, plus the N oldest backlog cards for sweep triage."""
-    cards = _backlog_cards()
-    pending = []
-    for c in cards:
-        open_reqs = _open_requests(c)
-        if open_reqs:
-            pending.append({
-                "id": c.get("id"), "ref": c.get("ref"), "title": c.get("title"),
-                "column": c.get("column"), "priority": c.get("priority"),
-                "requests": [{"id": r.get("id"), "ask": r.get("ask"),
-                              "options": r.get("options") or [],
-                              "suggested": r.get("suggested")} for r in open_reqs],
-            })
-    backlog = [c for c in cards if c.get("column") == "backlog"]
-    backlog.sort(key=lambda c: c.get("updated") or "")
-    oldest_cards = [{
-        "id": c.get("id"), "ref": c.get("ref"), "title": c.get("title"),
-        "priority": c.get("priority"), "updated": c.get("updated"),
-        "action": c.get("action"),
-    } for c in backlog[:max(0, int(oldest))]]
-    return json.dumps({
-        "ok": True, "operation": "attention",
-        "pending_requests": pending,
-        "oldest_backlog": oldest_cards,
-        "next": "present each pending request as a native question; answers go through ada_respond",
-        "mutations": [],
-    }, ensure_ascii=False, indent=2)
-
-
+    try:
+        return json.dumps(_board_get("attention", {
+            "oldest": max(0, min(int(oldest), 20)),
+        }), ensure_ascii=False, indent=2)
+    except Exception as exc:
+        return json.dumps({
+            "ok": False, "operation": "attention", "error": str(exc),
+            "board_api": BOARD_API, "mutations": [],
+        }, ensure_ascii=False, indent=2)
 @mcp.tool()
 def ada_respond(card_reference: str, request_id: str, answer: str, confirmed: bool = False) -> str:
     """Answer an open card request on the board -- mutation, two-call confirmation gate."""
@@ -3455,8 +2300,6 @@ def ada_respond(card_reference: str, request_id: str, answer: str, confirmed: bo
                            "mutations": ["respond"]})
     except Exception as exc:
         return json.dumps({"ok": False, "operation": "respond", "error": str(exc), "mutations": []})
-
-
 _CARD_ACTIONS = {"queue", "hold"}
 
 
@@ -3504,8 +2347,6 @@ def ada_card_action(card_reference: str, do: str, confirmed: bool = False) -> st
                            "mutations": [do]})
     except Exception as exc:
         return json.dumps({"ok": False, "operation": "card_action", "error": str(exc), "mutations": []})
-
-
 ADOBE_PICKER = os.environ.get(
     "ADA_ADOBE_PICKER", "http://100.68.142.13:8777").rstrip("/")
 _QC_DECISIONS = ("keep", "reject", "revise")

@@ -1,8 +1,10 @@
 """Unit tests for opencode/ada_mcp.py context retrieval features.
 
 Covers ada_context_pack (composition, budgets, provenance, read-only
-contract), the bounded excerpt/selector machinery behind ada_ssot_get,
-and the _context_pack markdown work pack.
+contract — the card leg now resolves via board-api /board/resolve),
+ada_card_context (thin /board/context proxy), the bounded
+excerpt/selector machinery behind ada_ssot_get, and the remaining
+local SSOT text helpers.
 """
 import importlib.util
 import json
@@ -67,8 +69,7 @@ def test_context_pack_composes_sources_readonly(ada_mcp, monkeypatch):
         ada_mcp, "recall_memory",
         lambda query, deadline=None: {"lessons": [{"slug": "l1"}],
                                       "devin_sessions": [], "errors": []})
-    monkeypatch.setattr(ada_mcp, "_context_card",
-                        lambda ref, deadline: _card())
+    monkeypatch.setattr(ada_mcp, "find_card", lambda ref: _card())
     raw = _tool(ada_mcp, "ada_context_pack")(
         query="board snapshots", card_reference="ADA-0172")
     doc = json.loads(raw)
@@ -113,9 +114,9 @@ def test_context_pack_bad_card_reference_degrades_to_error(ada_mcp, monkeypatch)
     monkeypatch.setattr(ada_mcp, "recall_memory",
                         lambda *a, **k: {"errors": []})
 
-    def missing(ref, deadline):
+    def missing(ref):
         raise LookupError(f"no board card matched {ref!r}")
-    monkeypatch.setattr(ada_mcp, "_context_card", missing)
+    monkeypatch.setattr(ada_mcp, "find_card", missing)
     doc = json.loads(_tool(ada_mcp, "ada_context_pack")(
         query="q", card_reference="NOPE-0000"))
     assert doc["ok"] is True               # pack still returns, card degraded
@@ -135,79 +136,68 @@ def test_context_pack_source_failure_lands_in_errors(ada_mcp, monkeypatch):
 
 
 def test_context_pack_deadline_marks_unfinished_source(ada_mcp, monkeypatch):
+    # Card resolution is a synchronous door call outside the deadline
+    # budget; the 8s deadline bounds only the ssot/memory futures.
+    monkeypatch.setattr(ada_mcp, "find_card", lambda ref: _card())
+    # monotonic jumps past the 8s budget between deadline init and the
+    # futures.wait timeout computation -> both sources report :deadline.
     clock = [1000.0]
+
+    def monotonic():
+        clock[0] += 30.0
+        return clock[0]
+
     monkeypatch.setattr(ada_mcp, "time", types.SimpleNamespace(
-        monotonic=lambda: clock[0], time=time.time, strftime=time.strftime))
+        monotonic=monotonic, time=time.time, strftime=time.strftime,
+        sleep=time.sleep))
 
-    def card_then_blow_deadline(ref, deadline):
-        clock[0] += 30.0  # burn the 8s pack budget during card resolution
-        return _card()
-    monkeypatch.setattr(ada_mcp, "_context_card", card_then_blow_deadline)
-
-    def slow(query, deadline):
+    def slow(query, deadline, limit=3):
         time.sleep(0.3)  # real sleep: still running after the 0.1s wait
-        return {"errors": []}
-    monkeypatch.setattr(ada_mcp, "_ssot_search",
-                        lambda q, d, limit=3: (time.sleep(0.3), ([], []))[1])
-    monkeypatch.setattr(ada_mcp, "recall_memory", slow)
+        return ([], [])
+    monkeypatch.setattr(ada_mcp, "_ssot_search", slow)
+    monkeypatch.setattr(
+        ada_mcp, "recall_memory",
+        lambda query, deadline=None: (time.sleep(0.3), {"errors": []})[1])
     doc = json.loads(_tool(ada_mcp, "ada_context_pack")(
         query="q", card_reference="ADA-0172"))
     assert doc["ok"] is True
     assert "ssot:deadline" in doc["errors"]
     assert "memory:deadline" in doc["errors"]
+    assert doc["card"]["ref"] == "ADA-0172"
 
 
-def test_card_context_builds_work_pack(ada_mcp, monkeypatch, tmp_path):
-    monkeypatch.setattr(ada_mcp, "find_card", lambda ref: _card())
-    (tmp_path / "opencode").mkdir()
-    (tmp_path / "opencode" / "ada_mcp.py").write_text("# bridge\n")
-    monkeypatch.setattr(ada_mcp, "WORKSPACE", tmp_path)
-    doc = json.loads(_tool(ada_mcp, "ada_card_context")("ADA-0172"))
+def test_card_context_proxies_context_door(ada_mcp, monkeypatch):
+    calls = []
+
+    def fake(view, params=None, timeout=20):
+        calls.append((view, params, timeout))
+        return {"card": {"id": "c1", "ref": "ADA-0172"},
+                "context_markdown": "# Card ADA-0172\nwork pack"}
+
+    monkeypatch.setattr(ada_mcp, "_board_get", fake)
+    doc = json.loads(_tool(ada_mcp, "ada_card_context")(
+        "ADA-0172", max_files=99))
     assert doc["ok"] is True
+    assert doc["operation"] == "card-context"
+    assert doc["card"] == {"id": "c1", "ref": "ADA-0172"}
+    assert doc["pack_markdown"] == "# Card ADA-0172\nwork pack"
     assert doc["mutations_performed"] == []
-    pack = doc["pack_markdown"]
-    assert "# Card ADA-0172" in pack
-    assert "## Spec (verbatim)" in pack
-    assert "## Gates & conventions" in pack
-    assert "Done-condition" in pack
-    assert "opencode/ada_mcp.py" in pack   # referenced file was found+excerpted
+    # max_files clamps to 12; the door call carries ref + max_files
+    assert calls == [("context", {"ref": "ADA-0172", "max_files": 12}, 20)]
+
+
+def test_card_context_error_envelope(ada_mcp, monkeypatch):
+    def boom(view, params=None, timeout=20):
+        raise RuntimeError("board down")
+    monkeypatch.setattr(ada_mcp, "_board_get", boom)
+    doc = json.loads(_tool(ada_mcp, "ada_card_context")("ADA-0172"))
+    assert doc["ok"] is False
+    assert doc["operation"] == "card-context"
+    assert "board down" in doc["error"]
 
 
 # --------------------------------------------------------------------------
-# _context_pack markdown + text extraction
-# --------------------------------------------------------------------------
-
-def test_context_card_text_handles_string_rows(ada_mcp):
-    card = _card(comms=["a string comm", {"at": "t", "from": "x", "text": "d"}],
-                 requests=["a string request", {"ask": "dict ask"}])
-    text = ada_mcp._context_card_text(card)
-    assert "a string comm" in text
-    assert "a string request" in text
-    assert "dict ask" in text
-
-
-def test_context_pack_lists_open_requests(ada_mcp):
-    card = _card(requests=[
-        {"ask": "which lane?", "options": ["a", "b"], "status": "open"},
-        {"ask": "answered", "status": "answered"},
-    ])
-    pack = ada_mcp._context_pack(card, Path("/nonexistent"))
-    assert "## Open requests" in pack
-    assert "which lane?" in pack and "a, b" in pack
-    assert "- answered (" not in pack
-
-
-def test_done_condition_prefers_verification_sentence(ada_mcp):
-    card = _card(spec="Build the thing. It is nice. Verify with pytest tests/.")
-    assert "pytest" in ada_mcp._context_done_condition(card)
-    card2 = _card(spec="no verbs here", brief="short brief")
-    assert ada_mcp._context_done_condition(card2) == "short brief"
-    card3 = _card(spec="", brief="")
-    assert "no explicit done-condition" in ada_mcp._context_done_condition(card3)
-
-
-# --------------------------------------------------------------------------
-# excerpt windows + selector blocks (ssot_get machinery)
+# excerpt windows + selector blocks (ssot_get machinery — still local)
 # --------------------------------------------------------------------------
 
 def test_excerpt_window_short_circuits_small_content(ada_mcp):

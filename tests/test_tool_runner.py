@@ -2416,19 +2416,18 @@ class DevinMergeAliasTests(unittest.IsolatedAsyncioTestCase):
         NOT meta.ts."""
         from backend.tool_runner.devin import _first
 
-        # Use real today in Asia/Bangkok: 2026-12-05
+        # Use real today in Asia/Bangkok for the job-id date prefixes
         mock_today = datetime.now(ZoneInfo("Asia/Bangkok"))
         today_prefix = mock_today.strftime("%Y%m%d")
-        today_str = mock_today.strftime("%Y-%m-%d")
 
         # Simulate job ids with date prefixes matching today
         mock_docs = [
-            # Jobs from today (2026-12-05) with source devin-dispatch
-            {"key": "20261205-120000-task1", "meta": {"source": ["devin-dispatch"], "kind": ["job"], "status": ["active"]}},
-            {"key": "20261205-143000-task2", "meta": {"source": ["devin-dispatch"], "kind": ["job"], "status": ["active"]}},
-            {"key": "20261205-090000-task3", "meta": {"source": ["devin-dispatch"], "kind": ["job"], "status": ["active"]}},
+            # Jobs from today with source devin-dispatch
+            {"key": f"{today_prefix}-120000-task1", "meta": {"source": ["devin-dispatch"], "kind": ["job"], "status": ["active"]}},
+            {"key": f"{today_prefix}-143000-task2", "meta": {"source": ["devin-dispatch"], "kind": ["job"], "status": ["active"]}},
+            {"key": f"{today_prefix}-090000-task3", "meta": {"source": ["devin-dispatch"], "kind": ["job"], "status": ["active"]}},
             # Job from a different day with source devin-dispatch
-            {"key": "20260114-120000-task4", "meta": {"source": ["devin-dispatch"], "kind": ["job"], "status": ["active"]}},
+            {"key": "19990114-120000-task4", "meta": {"source": ["devin-dispatch"], "kind": ["job"], "status": ["active"]}},
             # Job from non-devin-dispatch source
             {"key": "other-key", "meta": {"source": ["something-else"], "kind": ["job"], "status": ["active"]}},
         ]

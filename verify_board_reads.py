@@ -55,12 +55,14 @@ for name, fn in (("_board_cards()", m._board_cards), ("_compact_cards()", m._com
     if rec["ok"]:
         rec["rows"] = len(rows)
 
-# 3. _pick_cards raw + ada_card_pick (token-issuing public tool) for sweep and queue
+# 3. /board/pick door + ada_card_pick (token-issuing public tool) for sweep and queue
 for strategy in ("sweep", "queue"):
-    picks, rec = timed(f"_pick_cards({strategy},limit=3)",
-                       lambda s=strategy: m._pick_cards(s, 7, 3))
+    picks, rec = timed(f"_board_get pick({strategy},limit=3)",
+                       lambda s=strategy: m._board_get(
+                           "pick", {"strategy": s, "limit": 3, "days": 7}))
     if rec["ok"]:
-        rec["picks"] = len(picks)
+        rows = picks.get("candidates") if isinstance(picks, dict) else []
+        rec["picks"] = len(rows or [])
         rec["mutations"] = mutations_nonempty(picks)
     raw, rec2 = timed(f"ada_card_pick({strategy},limit=3)",
                       lambda s=strategy: m.ada_card_pick(strategy=s, limit=3))
@@ -71,10 +73,12 @@ for strategy in ("sweep", "queue"):
         rec2["mutations_performed"] = data.get("mutations_performed")
         rec2["mutations"] = mutations_nonempty(data)
 
-# 4. _context_card on this card ref
-card, rec = timed(f"_context_card({THIS_CARD})",
-                  lambda: m._context_card(THIS_CARD, time.monotonic() + 15))
-if rec["ok"]:
+# 4. /board/context door on this card ref
+pack, rec = timed(f"_board_get context({THIS_CARD})",
+                  lambda: m._board_get(
+                      "context", {"ref": THIS_CARD, "max_files": 8}))
+card = (pack or {}).get("card") if isinstance(pack, dict) else None
+if rec["ok"] and isinstance(card, dict):
     want = ("id", "ref", "title", "column", "priority", "updated",
             "brief", "spec", "action", "requests", "comms")
     rec["fields_present"] = [k for k in want if k in card]
