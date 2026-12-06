@@ -1229,11 +1229,22 @@ async def _queue(runner: Any, args: dict[str, Any],
             json={"id": cid, "do": "queue"}, ctx=ctx)
         if merr:
             return {"ok": False, "error": merr}
+        msg = (mdata or {}).get("message", "queued")
+        low = msg.lower()
+        # board-api returns HTTP 200 for soft refusals (manual/human-owned,
+        # classifier skip, attempt-cap park) and for no-op states (already
+        # queued/running) — the outcome is in the message, not the status.
+        # Treating them as success posts a phantom "queued for processing"
+        # comm with no matching action.status=queued (ADA-1756).
+        if low.startswith("already queued") or low.startswith("already running"):
+            return {"ok": True, "id": cid, "already": True, "message": msg}
+        if not low.startswith("queued"):
+            return {"ok": False, "id": cid, "refused": True, "error": msg}
         posted, cerr = await _comment(
             client, cid, "queued for processing" + audit_suffix, ctx=ctx)
         out: dict[str, Any] = {
             "ok": True, "id": cid,
-            "message": (mdata or {}).get("message", "queued"),
+            "message": msg,
         }
         if not posted:
             out["warning"] = ("queued but the audit comment failed: "
