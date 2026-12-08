@@ -75,6 +75,36 @@ EXPRESSION_NAMES = (
     "alert",
 )
 
+# Channel-scoped declaration exclusions (card
+# nesttools-channel-aware-decls, chaba ssot.tools.yml vocab.channels):
+# text channels drop decls the registry marks voice-only. Source of
+# truth is the generated artifact; the fallback mirrors it so the
+# filter works before/without the chaba checkout.
+_CHANNEL_DECLS_YML = os.environ.get(
+    "ADA_CHANNEL_DECLS_YML",
+    os.path.expanduser(
+        "~/CascadeProjects/chaba/docs/ssot/generated/tool-surfaces/"
+        "ada-voice/channel-decls.yml"))
+_CHANNEL_DECL_EXCLUSIONS_FALLBACK = {
+    "telegram": {"set_facial_expression", "voice_fx"},
+    "tg": {"set_facial_expression", "voice_fx"},
+    "line": {"set_facial_expression", "voice_fx"},
+    "web": {"set_facial_expression", "voice_fx"},
+}
+
+
+def _channel_decl_exclusions(channel: str) -> set[str]:
+    """Decl names `channel` must not declare — complement of the
+    generated per-channel subset (voice = the full set)."""
+    try:
+        import yaml
+        with open(_CHANNEL_DECLS_YML, encoding="utf-8") as fh:
+            decls = (yaml.safe_load(fh) or {}).get("decls") or {}
+        served = set(decls.get("voice") or [])
+        return served - set(decls.get(channel) or served)
+    except Exception:
+        return set(_CHANNEL_DECL_EXCLUSIONS_FALLBACK.get(channel, ()))
+
 # Calendar/task tool names and the instruction paragraph that describes them.
 # Kept as constants so ADA_EXCLUDED_TOOLS can strip both declarations and
 # instructions together (dark-launching the tools without confusing the model).
@@ -5105,6 +5135,16 @@ class GeminiLiveProvider(RealtimeProvider):
             excluded |= ({fd.get("name") for fd in
                           config["tools"][0]["function_declarations"]}
                          | late) - included
+        if not included:
+            # Channel-scoped decls (card nesttools-channel-aware-decls):
+            # text channels drop the registry's voice-only decls so
+            # telegram/line/web sessions stop paying their decl tokens.
+            # Skipped under ADA_INCLUDED_TOOLS — an explicit allowlist is
+            # the operator override and re-includes them.
+            chan = (self.channel or "voice").strip().lower()
+            if chan == "tg":
+                chan = "telegram"
+            excluded |= _channel_decl_exclusions(chan)
         self._excluded_tools = set(excluded)
         if excluded:
             config["tools"][0]["function_declarations"] = [

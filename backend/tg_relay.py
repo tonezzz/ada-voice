@@ -21,6 +21,14 @@ Env:
   TELEGRAM_BOT_TOKEN        required — BotFather token
   TELEGRAM_ALLOWED_CHAT_IDS comma-separated numeric chat ids (empty =
                             nobody allowed; unknowns get their id echoed)
+  TG_GROUP_MENTION_ONLY_CHATS comma-separated chat ids (subset of
+                            allowed) where the bot answers ONLY when
+                            addressed — @bot mention, reply to a bot
+                            message, or '<trigger> ...' prefix. Other
+                            group chats keep respond-to-everything.
+  TG_GROUP_TRIGGER        prefix that addresses the bot in gated groups;
+                            default = TG_PERSONA_NAME lowercased
+                            (e.g. 'chaba', 'kraut')
   ADA_API_KEY               required — Ada WS auth key
   ADA_WS_URL                default ws://127.0.0.1:8002/ws
   TELEGRAM_IDLE_SESSION_S   default 600 — WS close after idle
@@ -518,6 +526,26 @@ def _persona() -> str:
     return os.environ.get("TG_PERSONA_NAME", "").strip() or "Ada"
 
 
+def _mention_gate_chats() -> set[int]:
+    """TG_GROUP_MENTION_ONLY_CHATS — chat_ids where the bot answers only
+    when addressed (@mention, reply-to-bot, trigger prefix). Empty = no
+    gating anywhere (pre-gate behavior)."""
+    out = set()
+    for part in os.environ.get(
+            "TG_GROUP_MENTION_ONLY_CHATS", "").split(","):
+        part = part.strip()
+        if part.lstrip("-").isdigit():
+            out.add(int(part))
+    return out
+
+
+def _group_trigger() -> str:
+    """Text prefix that addresses the bot in gated groups — defaults to
+    the persona name so 'chaba ...' works on the Chaba lane."""
+    trig = os.environ.get("TG_GROUP_TRIGGER", "").strip()
+    return (trig or _persona()).lower()
+
+
 def _push_deny() -> set[int]:
     """TG_PUSH_DENY="-123,456" -- chat_ids the out-of-band /send push API
     refuses (403). Replies inside a real inbound turn are unaffected:
@@ -646,6 +674,8 @@ class TgRelay:
         self._refused: dict[tuple[int, int], float] = {}
         self.http: httpx.AsyncClient | None = None
         self.offset = self._load_offset()
+        self.bot_username = ""
+        self.bot_id = 0
 
     def _load_offset(self) -> int:
         try:
@@ -947,6 +977,47 @@ class TgRelay:
                     chat_id, kind, dest, duration)
         return dest, duration
 
+    def _addressed(self, msg: dict[str, Any], text: str) -> bool:
+        """Mention-gate check: True when a group message targets this bot —
+        @username mention entity, reply to a bot message, or a
+        '<trigger> ...' text/caption prefix. Unaddressed mail in gated
+        chats is dropped before any session work."""
+        uname = self.bot_username.lower()
+        blob = text or str(msg.get("caption") or "")
+        low = blob.lower()
+        trig = _group_trigger()
+        if low == trig or low.startswith(trig + " "):
+            return True
+        rfrom = (msg.get("reply_to_message") or {}).get("from") or {}
+        if self.bot_id and rfrom.get("id") == self.bot_id:
+            return True
+        if uname and str(rfrom.get("username") or "").lower() == uname:
+            return True
+
+        def ent_text(ent: dict) -> str:
+            # entity offset/length are UTF-16 code units, not code points
+            try:
+                u16 = blob.encode("utf-16-le")
+                s = int(ent.get("offset", 0))
+                n = int(ent.get("length", 0))
+                return u16[s * 2:(s + n) * 2].decode("utf-16-le")
+            except Exception:
+                return ""
+
+        for ent in (msg.get("entities") or []) + \
+                (msg.get("caption_entities") or []):
+            etype = ent.get("type")
+            if etype == "text_mention":
+                u = ent.get("user") or {}
+                if (self.bot_id and u.get("id") == self.bot_id) or \
+                        (uname and str(u.get("username") or "")
+                         .lower() == uname):
+                    return True
+            elif etype == "mention" and uname and \
+                    ent_text(ent).lower() == "@" + uname:
+                return True
+        return False
+
     async def handle(self, upd: dict[str, Any]) -> None:
         msg = upd.get("message") or upd.get("edited_message") or {}
         chat = msg.get("chat") or {}
@@ -965,6 +1036,11 @@ class TgRelay:
                 chat_id,
                 f"Not authorized. Your chat_id is {chat_id} — ask the owner "
                 "to add it to TELEGRAM_ALLOWED_CHAT_IDS.")
+            return
+        if is_group and chat_id in _mention_gate_chats() \
+                and not self._addressed(msg, text):
+            logger.info("mention-gate skip chat=%s sender=%s",
+                        chat_id, from_id)
             return
         # Group rooms: identity is the SENDER, not the chat. No admin
         # fallback — unmapped senders are refused (their id is echoed once
@@ -1330,6 +1406,15 @@ class TgRelay:
 
     async def run(self) -> None:
         self.http = httpx.AsyncClient(timeout=POLL_TIMEOUT_S + 15)
+        try:
+            me = await self.tg("getMe")
+            self.bot_username = str((me or {}).get("username") or "")
+            self.bot_id = int((me or {}).get("id") or 0)
+            logger.info("bot identity: @%s id=%s",
+                        self.bot_username, self.bot_id)
+        except Exception as exc:
+            logger.warning("getMe failed — mention-gate replies degrade: %s",
+                           exc)
         asyncio.create_task(self.sweeper())
         if TG_MODE == "webhook":
             await self._webhook_server()

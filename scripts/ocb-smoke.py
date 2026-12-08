@@ -3,7 +3,7 @@
 
 Imports the bridge and runs the real tool functions against live
 board-api + MDDB: ada_ssot_get (tony-macbook spec), find_card on a
-per-run live card fixture, _pick_cards, ada_context_pack, and the
+per-run live card fixture, ada_card_pick, ada_context_pack, and the
 ada_preflight gate fields.
 Each call must return ok=true with mutations_performed=[] in < 8s.
 
@@ -194,9 +194,11 @@ def _c_find_card(bridge):
     return f"{ref} -> {card.get('id')} col={card.get('column')}"
 
 
-@_check("_pick_cards sweep")
+@_check("ada_card_pick sweep")
 def _c_pick(bridge):
-    picks = bridge._pick_cards("sweep", 7, 3)
+    doc = _must(json.loads(_tool(bridge, "ada_card_pick")(
+        strategy="sweep", limit=3, days=7)))
+    picks = doc["picks"]
     assert isinstance(picks, list), "picks not a list"
     ids = [p["card"].get("ref") or p["card"].get("id") for p in picks]
     return f"{len(picks)} picks {ids}"
@@ -215,6 +217,7 @@ def _c_context_pack(bridge):
 
 @_check("ada_preflight gates")
 def _c_preflight(bridge):
+    bridge.PENDING_NEXT_SELECTIONS.clear()
     ref = _fixture_ref(bridge)
     doc = _must(json.loads(_tool(bridge, "ada_preflight")(
         ref, selection_confirmation=ref)))
