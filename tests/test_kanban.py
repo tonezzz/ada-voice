@@ -818,6 +818,44 @@ class MoveTest(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(out["ok"])
         self.assertEqual(out["error"], "merge guard blocked")
 
+    async def test_move_merge_guard_soft_refusal_no_phantom_comm(self):
+        # board-api answers 200 "blocked — ..." when the merge guard
+        # holds a review->done — the audit comment must NOT claim a
+        # move that never landed (same defect class as ADA-1756).
+        client = FakeClient({
+            "/cards": FakeResp(200, _board(self.CARDS)),
+            "/action": FakeResp(
+                200, {"ok": True,
+                      "message": "blocked — unmerged commits remain "
+                                 "on the session branch"}),
+            "/comment": FakeResp(200, {"ok": True}),
+        })
+        with patch.object(board.httpx, "AsyncClient", return_value=client):
+            out = await board.run(_runner(), action="move",
+                                  id="rev", column="done",
+                                  evidence="checked", confirmed=True)
+        self.assertFalse(out["ok"], out)
+        self.assertTrue(out.get("refused"))
+        self.assertIn("blocked", out["error"])
+        self.assertEqual(len(client.posts("/action")), 1)
+        self.assertEqual(client.posts("/comment"), [])
+
+    async def test_move_already_in_no_phantom_comm(self):
+        # board state raced between the /cards read and the /action
+        # write — "already in X" is an idempotent no-op, not a move.
+        client = FakeClient({
+            "/cards": FakeResp(200, _board(self.CARDS)),
+            "/action": FakeResp(
+                200, {"ok": True, "message": "already in doing"}),
+            "/comment": FakeResp(200, {"ok": True}),
+        })
+        with patch.object(board.httpx, "AsyncClient", return_value=client):
+            out = await board.run(_runner(), action="move",
+                                  id="idle", column="doing")
+        self.assertTrue(out["ok"], out)
+        self.assertTrue(out.get("already"))
+        self.assertEqual(client.posts("/comment"), [])
+
 
 class SecondaryTurnTest(unittest.IsolatedAsyncioTestCase):
     """Design §6: board ops are Tony-tier — an identified non-owner
@@ -928,7 +966,7 @@ class LooseIdResolutionTest(unittest.IsolatedAsyncioTestCase):
     async def test_move_resolves_prefix(self):
         routes = {
             "/cards": FakeResp(200, _board(list(self.CARDS))),
-            "/action": FakeResp(200, {"ok": True, "message": "moved"}),
+            "/action": FakeResp(200, {"ok": True, "message": "moved to backlog"}),
             "/comment": FakeResp(200, {"ok": True}),
         }
         client = FakeClient(routes)
@@ -938,7 +976,7 @@ class LooseIdResolutionTest(unittest.IsolatedAsyncioTestCase):
             "/cards": FakeResp(200, _board(
                 [{"id": "kanban-review-probe-0be154",
                   "title": "probe", "column": "doing"}])),
-            "/action": FakeResp(200, {"ok": True, "message": "moved"}),
+            "/action": FakeResp(200, {"ok": True, "message": "moved to backlog"}),
             "/comment": FakeResp(200, {"ok": True}),
         })
         with patch.object(board.httpx, "AsyncClient",
@@ -1155,3 +1193,84 @@ class NextChoiceTest(unittest.IsolatedAsyncioTestCase):
                                   choice="stop")
         self.assertFalse(out["ok"])
         self.assertEqual(out["operation"], "next_choice")
+
+
+class QueueActionTest(unittest.IsolatedAsyncioTestCase):
+    # action=queue arms dispatch rails. board-api returns HTTP 200 for
+    # soft refusals (manual/human-owned, classifier skip, attempt-cap
+    # park) with the refusal in the message - the tool must NOT post a
+    # phantom "queued for processing" comm in that case (ADA-1756).
+
+    CARDS = [
+        {"id": "idle", "title": "backlog card", "column": "backlog"},
+        {"id": "manual1", "title": "manual card", "column": "backlog"},
+    ]
+
+    def _client(self, cards=None, action_msg="queued - kanban-dispatch will claim it"):
+        routes = {
+            "/cards": FakeResp(200, _board(list(cards or self.CARDS))),
+            "/action": FakeResp(200, {"ok": True, "message": action_msg}),
+            "/comment": FakeResp(200, {"ok": True, "message": "comment added"}),
+        }
+        return FakeClient(routes)
+
+    async def test_queue_success_posts_comm(self):
+        client = self._client()
+        with patch.object(board.httpx, "AsyncClient", return_value=client):
+            out = await board.run(_runner(), action="queue", id="idle")
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["message"], "queued - kanban-dispatch will claim it")
+        posts = client.posts("/action")
+        self.assertEqual(len(posts), 1)
+        self.assertEqual(posts[0]["json"], {"id": "idle", "do": "queue"})
+        comments = client.posts("/comment")
+        self.assertEqual(len(comments), 1)
+        self.assertIn("queued for processing", comments[0]["json"]["text"])
+
+    async def test_queue_soft_refusal_no_phantom_comm(self):
+        # board-api soft refusal: HTTP 200 but message says not queued.
+        client = self._client(action_msg="not queued - action.lane=manual - Tony's hands, not runner-dispatchable")
+        with patch.object(board.httpx, "AsyncClient", return_value=client):
+            out = await board.run(_runner(), action="queue", id="manual1")
+        self.assertFalse(out["ok"], out)
+        self.assertTrue(out.get("refused"))
+        self.assertIn("not queued", out["error"])
+        # action was attempted, but NO phantom "queued for processing" comm.
+        self.assertEqual(len(client.posts("/action")), 1)
+        self.assertEqual(client.posts("/comment"), [])
+
+    async def test_queue_classifier_manual_no_phantom_comm(self):
+        client = self._client(action_msg="classified as manual - queue skipped")
+        with patch.object(board.httpx, "AsyncClient", return_value=client):
+            out = await board.run(_runner(), action="queue", id="idle")
+        self.assertFalse(out["ok"], out)
+        self.assertTrue(out.get("refused"))
+        self.assertEqual(client.posts("/comment"), [])
+
+    async def test_queue_attempt_cap_no_phantom_comm(self):
+        client = self._client(action_msg="parked at attempt cap - /action do=retry re-arms it")
+        with patch.object(board.httpx, "AsyncClient", return_value=client):
+            out = await board.run(_runner(), action="queue", id="idle")
+        self.assertFalse(out["ok"], out)
+        self.assertTrue(out.get("refused"))
+        self.assertEqual(client.posts("/comment"), [])
+
+    async def test_queue_already_queued_no_phantom_comm(self):
+        client = self._client(action_msg="already queued")
+        with patch.object(board.httpx, "AsyncClient", return_value=client):
+            out = await board.run(_runner(), action="queue", id="idle")
+        self.assertTrue(out["ok"], out)
+        self.assertTrue(out.get("already"))
+        self.assertEqual(client.posts("/comment"), [])
+
+    async def test_queue_http_error_no_phantom_comm(self):
+        routes = {
+            "/cards": FakeResp(200, _board(list(self.CARDS))),
+            "/action": FakeResp(500, {"error": "boom"}),
+            "/comment": FakeResp(200, {"ok": True, "message": "comment added"}),
+        }
+        client = FakeClient(routes)
+        with patch.object(board.httpx, "AsyncClient", return_value=client):
+            out = await board.run(_runner(), action="queue", id="idle")
+        self.assertFalse(out["ok"], out)
+        self.assertEqual(client.posts("/comment"), [])
