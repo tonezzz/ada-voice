@@ -1160,6 +1160,19 @@ async def _move(runner: Any, args: dict[str, Any],
             json={"id": cid, "do": "move", "column": target}, ctx=ctx)
         if merr:
             return {"ok": False, "error": merr}
+        msg = (mdata or {}).get("message", f"moved to {target}")
+        low = msg.lower()
+        # Same soft-refusal contract as _queue (ADA-1756): board-api
+        # answers 200 with the outcome in the message — "already in X"
+        # no-ops and "blocked — ..." merge-guard refusals must not post
+        # a phantom "moved X -> Y" audit comm for a move that never
+        # landed.
+        if low.startswith("already in"):
+            return {"ok": True, "id": cid, "already": True,
+                    "message": msg}
+        if not low.startswith("moved to"):
+            return {"ok": False, "id": cid, "refused": True,
+                    "error": msg}
         audit = f"moved {cur} -> {target}"
         if evidence:
             audit += f" — verified: {evidence}"
@@ -1168,8 +1181,7 @@ async def _move(runner: Any, args: dict[str, Any],
         posted, cerr = await _comment(client, cid, audit, ctx=ctx)
         out: dict[str, Any] = {
             "ok": True, "id": cid, "from": cur, "to": target,
-            "message": (mdata or {}).get("message",
-                                        f"moved to {target}"),
+            "message": msg,
         }
         if evidence:
             out["evidence"] = evidence[:160]

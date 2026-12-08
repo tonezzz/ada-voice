@@ -818,6 +818,44 @@ class MoveTest(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(out["ok"])
         self.assertEqual(out["error"], "merge guard blocked")
 
+    async def test_move_merge_guard_soft_refusal_no_phantom_comm(self):
+        # board-api answers 200 "blocked — ..." when the merge guard
+        # holds a review->done — the audit comment must NOT claim a
+        # move that never landed (same defect class as ADA-1756).
+        client = FakeClient({
+            "/cards": FakeResp(200, _board(self.CARDS)),
+            "/action": FakeResp(
+                200, {"ok": True,
+                      "message": "blocked — unmerged commits remain "
+                                 "on the session branch"}),
+            "/comment": FakeResp(200, {"ok": True}),
+        })
+        with patch.object(board.httpx, "AsyncClient", return_value=client):
+            out = await board.run(_runner(), action="move",
+                                  id="rev", column="done",
+                                  evidence="checked", confirmed=True)
+        self.assertFalse(out["ok"], out)
+        self.assertTrue(out.get("refused"))
+        self.assertIn("blocked", out["error"])
+        self.assertEqual(len(client.posts("/action")), 1)
+        self.assertEqual(client.posts("/comment"), [])
+
+    async def test_move_already_in_no_phantom_comm(self):
+        # board state raced between the /cards read and the /action
+        # write — "already in X" is an idempotent no-op, not a move.
+        client = FakeClient({
+            "/cards": FakeResp(200, _board(self.CARDS)),
+            "/action": FakeResp(
+                200, {"ok": True, "message": "already in doing"}),
+            "/comment": FakeResp(200, {"ok": True}),
+        })
+        with patch.object(board.httpx, "AsyncClient", return_value=client):
+            out = await board.run(_runner(), action="move",
+                                  id="idle", column="doing")
+        self.assertTrue(out["ok"], out)
+        self.assertTrue(out.get("already"))
+        self.assertEqual(client.posts("/comment"), [])
+
 
 class SecondaryTurnTest(unittest.IsolatedAsyncioTestCase):
     """Design §6: board ops are Tony-tier — an identified non-owner
@@ -928,7 +966,7 @@ class LooseIdResolutionTest(unittest.IsolatedAsyncioTestCase):
     async def test_move_resolves_prefix(self):
         routes = {
             "/cards": FakeResp(200, _board(list(self.CARDS))),
-            "/action": FakeResp(200, {"ok": True, "message": "moved"}),
+            "/action": FakeResp(200, {"ok": True, "message": "moved to backlog"}),
             "/comment": FakeResp(200, {"ok": True}),
         }
         client = FakeClient(routes)
@@ -938,7 +976,7 @@ class LooseIdResolutionTest(unittest.IsolatedAsyncioTestCase):
             "/cards": FakeResp(200, _board(
                 [{"id": "kanban-review-probe-0be154",
                   "title": "probe", "column": "doing"}])),
-            "/action": FakeResp(200, {"ok": True, "message": "moved"}),
+            "/action": FakeResp(200, {"ok": True, "message": "moved to backlog"}),
             "/comment": FakeResp(200, {"ok": True}),
         })
         with patch.object(board.httpx, "AsyncClient",
