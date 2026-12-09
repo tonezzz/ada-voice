@@ -114,6 +114,55 @@ class MetaMixin:
             f"invalid ada_ops action {action!r}: expected "
             "outcome|usage|budget|health|check|research|report|acl_explain")
 
+    # -- Agent self-reference umbrella (agent-meta-tools-collapse
+    #    follow-up, OPS-2054; card ada-voice-implement-agent-info-decl-
+    #    brid-0fdfe7): ada_persona + ada_resolve_action folded into one
+    #    ada_info(action=...) decl matching the canonical agent.info
+    #    signature in ssot.tools.yml. The absorbed names stay callable
+    #    via _ALIASES (their action spellings remap in _alias_call_args);
+    #    the impl seats above/below keep serving as delegates.
+
+    _ADA_INFO_PERSONA_ACTIONS = {
+        "persona_set": "set",
+        "persona_show": "show",
+        "persona_reset": "reset",
+        "persona_list": "list",
+        "persona_set_voice": "set_voice",
+        "persona_show_voice": "show_voice",
+        "persona_list_voices": "list_voices",
+    }
+
+    async def ada_info(
+        self,
+        action: str,
+        knob: str | None = None,
+        value: Any = None,
+        person: str | None = None,
+        voice: str | None = None,
+        key: str | None = None,
+        resolution: str | None = None,
+    ) -> Any:
+        """Agent self-reference behind one action= param — persona_*
+        actions manage the speaker's style/voice prefs (absorbs
+        ada_persona); action='resolve' settles a pending proposal
+        (absorbs ada_resolve_action)."""
+        action = str(action or "").strip().lower()
+        persona_action = self._ADA_INFO_PERSONA_ACTIONS.get(action)
+        if persona_action is not None:
+            return await self.ada_persona(
+                persona_action, knob=knob, value=value, person=person,
+                voice=voice)
+        if action == "resolve":
+            if not key or not resolution:
+                raise ValueError(
+                    "action 'resolve' requires key and resolution")
+            return await self.ada_resolve_action(
+                key=str(key), resolution=str(resolution))
+        raise ValueError(
+            f"invalid ada_info action {action!r}: expected one of "
+            + "|".join(sorted(self._ADA_INFO_PERSONA_ACTIONS))
+            + "|resolve")
+
     def _ops_acl_explain(
             self, identity: str | None, entity_id: str | None,
             bank: str | None, tool: str | None) -> dict[str, Any]:
