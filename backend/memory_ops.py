@@ -1275,13 +1275,13 @@ async def set_persona(
     if await mddb.get_document(bank.mddb_collection, PERSONA_DOC_KEY) is None:
         res = await mddb.add_document(
             bank.mddb_collection, PERSONA_DOC_KEY, "en", content, meta,
-            durable=True, tool="ada_persona")
+            durable=True, tool="ada_info")
         _must(res, f"add {bank.mddb_collection}/{PERSONA_DOC_KEY}")
         verb = "create"
     else:
         res = await mddb.update_document(
             bank.mddb_collection, PERSONA_DOC_KEY, content_md=content,
-            meta=meta, durable=True, tool="ada_persona")
+            meta=meta, durable=True, tool="ada_info")
         _must(res, f"update {bank.mddb_collection}/{PERSONA_DOC_KEY}")
         verb = "correct"
     return _queued_note({"verb": verb, "bank": bank.name, "key": PERSONA_DOC_KEY,
@@ -1307,7 +1307,7 @@ async def reset_persona(
     if await mddb.get_document(bank.mddb_collection, PERSONA_DOC_KEY) is not None:
         res = await mddb.update_document(
             bank.mddb_collection, PERSONA_DOC_KEY, content_md="# defaults",
-            meta=meta, durable=True, tool="ada_persona")
+            meta=meta, durable=True, tool="ada_info")
         _must(res, f"reset {bank.mddb_collection}/{PERSONA_DOC_KEY}")
     return _queued_note({"verb": "reset", "bank": bank.name,
                          "knobs": _persona_defaults(registry)}, res)
@@ -1326,7 +1326,7 @@ def persona_instruction(knobs: dict[str, Any], registry: MemoryBankRegistry) -> 
     return (
         f"(system) This speaker's saved style preferences: {pairs}. "
         "Apply them to tone and format from the first reply; "
-        "use ada_persona to change them."
+        "use ada_info action='persona_set' to change them."
     )
 
 

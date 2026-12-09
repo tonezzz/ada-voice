@@ -309,6 +309,43 @@ LEGACY_TOOL_ALIASES: dict[str, str] = {
     "cpt_post": "wp",
     "place_report": "wp",
     "wp_chat_page": "wp",
+    # tools-merge-meta-voice (2026-10-05) — these name->canonical rows
+    # were stranded as string values inside LEGACY_ARG_DEFAULTS (dead
+    # entries: that dict only feeds call_args_contain implied args);
+    # moved here where _expand_families/needs_tools actually read them.
+    # agent.info collapse (OPS-2054) re-pointed the three
+    # self-reference names at ada_info.
+    "ada_persona": "ada_info",
+    "ada_resolve_action": "ada_info",
+    "ada_set_voice": "ada_info",
+    "ada_outcome": "ada_ops",
+    "ada_usage_summary": "ada_ops",
+    "ada_mddb_health": "ada_ops",
+    "ada_decision_check": "ada_ops",
+    "ada_deep_research": "ada_ops",
+    "guest_register": "ada_enroll_speaker",
+    # tools-merge-tasks-status (2026-10-05) — same stranded-rows fix.
+    "tasks_add": "tasks",
+    "tasks_list": "tasks",
+    "tasks_complete": "tasks",
+    "tasks_move": "tasks",
+    "get_battery_status": "home_status",
+    "get_battery_detail": "home_status",
+    "get_power_summary": "home_status",
+    "get_inverter_status": "home_status",
+    "get_pool_status": "home_status",
+    "get_dashboard_tab": "home_status",
+    "get_habit_status": "home_status",
+    "photos_pick": "chat_send",
+    "photos_picked": "chat_send",
+    "sys_show_uploaded_document": "chat_send",
+    "process_document_upload": "chat_send",
+    "doc_upload_card_action": "chat_send",
+    # tools-merge-yt (2026-10-05)
+    "yt_cast": "yt",
+    "yt_cast_status": "yt",
+    "yt_cast_stop": "yt",
+    "yt_transcript": "yt",
 }
 
 # Implied args an absorbed name carries into the canonical call
@@ -326,35 +363,10 @@ LEGACY_ARG_DEFAULTS: dict[str, dict] = {
     "cpt_post": {"action": "record"},
     "place_report": {"action": "place"},
     "wp_chat_page": {"action": "chat_page"},
-    # tools-merge-meta-voice (2026-10-05)
-    "ada_set_voice": "ada_persona",
-    "ada_outcome": "ada_ops",
-    "ada_usage_summary": "ada_ops",
-    "ada_mddb_health": "ada_ops",
-    "ada_decision_check": "ada_ops",
-    "ada_deep_research": "ada_ops",
-    "guest_register": "ada_enroll_speaker",
-    # tools-merge-tasks-status (2026-10-05)
-    "tasks_add": "tasks",
-    "tasks_list": "tasks",
-    "tasks_complete": "tasks",
-    "tasks_move": "tasks",
-    "get_battery_status": "home_status",
-    "get_battery_detail": "home_status",
-    "get_power_summary": "home_status",
-    "get_inverter_status": "home_status",
-    "get_pool_status": "home_status",
-    "get_dashboard_tab": "home_status",
-    "get_habit_status": "home_status",
-    "photos_pick": "chat_send",
-    "photos_picked": "chat_send",
-    "sys_show_uploaded_document": "chat_send",
-    "process_document_upload": "chat_send",
-    "doc_upload_card_action": "chat_send",
-    "yt_cast": "yt",
-    "yt_cast_status": "yt",
-    "yt_cast_stop": "yt",
-    "yt_transcript": "yt",
+    # agent.info collapse (OPS-2054) — absorbed names imply their
+    # ada_info action= (mirror of tool_runner._ALIAS_ARG_DEFAULTS).
+    "ada_set_voice": {"action": "persona_set_voice"},
+    "ada_resolve_action": {"action": "resolve"},
 }
 
 _VCAST_API = os.environ.get(

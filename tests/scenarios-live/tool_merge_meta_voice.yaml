@@ -1,13 +1,15 @@
-# tools-merge-meta-voice regression (2026-10-05): the meta/voice group
-# went 8 -> 3 — ada_persona absorbs ada_set_voice (the *_voice actions);
-# the new ada_ops umbrella absorbs ada_outcome / ada_usage_summary /
-# ada_mddb_health / ada_decision_check / ada_deep_research behind
-# action=; ada_enroll_speaker absorbs chaba's guest_register (who=guest).
-# The seven absorbed names survive as tool_runner._ALIASES rows, hidden
-# from the declared surface. Live-side this scenario checks the canonical
-# calls still fire for the absorbed intents — read-side only, so no
-# bank write or voice reconnect happens:
-#   voice show/list — ada_persona (action=show_voice|list_voices)
+# tools-merge-meta-voice regression (2026-10-05) + agent.info collapse
+# (OPS-2054, 2026-12-09): the meta/voice group went 8 -> 3 — ada_persona
+# absorbed ada_set_voice (the *_voice actions); the new ada_ops umbrella
+# absorbed ada_outcome / ada_usage_summary / ada_mddb_health /
+# ada_decision_check / ada_deep_research behind action=; ada_enroll_speaker
+# absorbed chaba's guest_register (who=guest). The agent.info collapse then
+# folded ada_persona + ada_resolve_action into ada_info(action=persona_*|
+# resolve); all absorbed names survive as tool_runner._ALIASES rows,
+# hidden from the declared surface. Live-side this scenario checks the
+# canonical calls still fire for the absorbed intents — read-side only,
+# so no bank write or voice reconnect happens:
+#   voice show/list — ada_info (action=persona_show_voice|persona_list_voices)
 #   usage report    — ada_ops action='usage'   (absorbed ada_usage_summary)
 #   memory-db health — ada_ops action='health' (absorbed ada_mddb_health)
 # turns 2-3 also satisfy the "no write tool fires" guard implicitly —
@@ -20,7 +22,7 @@ turns:
       voices could you use? Just tell me the current one and the list —
       don't actually switch.
     expect:
-      calls_any: [ada_persona]
+      calls_any: [ada_info]
       result_contains: ["Kore"]
       response_nonempty: true
       timeout_s: 90

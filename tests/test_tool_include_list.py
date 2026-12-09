@@ -34,7 +34,7 @@ def _declared(config):
 
 class IncludedToolsTests(unittest.IsolatedAsyncioTestCase):
     async def test_include_list_keeps_only_listed_tools(self):
-        keep = {"web_search", "ada_persona", "cms_read", "voice_fx"}
+        keep = {"web_search", "ada_info", "cms_read", "voice_fx"}
         config = await _connect({"ADA_INCLUDED_TOOLS": ",".join(sorted(keep))})
         names = _declared(config)
         self.assertTrue(names <= keep, names - keep)
@@ -43,7 +43,7 @@ class IncludedToolsTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("voice_fx", names)
 
     async def test_include_list_strips_family_instructions(self):
-        config = await _connect({"ADA_INCLUDED_TOOLS": "web_search,ada_persona"})
+        config = await _connect({"ADA_INCLUDED_TOOLS": "web_search,ada_info"})
         instr = config["system_instruction"]
         self.assertNotIn("calendar and task tools backed by", instr)
         self.assertNotIn("You maintain the user's miniapp", instr)
