@@ -456,6 +456,10 @@ coverage_debt:
   - ada_sweep
   - ada_lesson
   - ada_adobe_stock
+  # landed 2026-12-10 door-ified (nesttools-ada-voice-wp-door-rewire) —
+  # scenario coverage lands with the tools-regression-scenarios card.
+  - wp_read
+  - wp_update
 
 # Tools that legitimately never get a live scenario (pure meta/report
 # surfaces). Empty at census — prefer coverage_debt over listing here.

@@ -54,9 +54,10 @@ Env:
                               (default http://127.0.0.1:$ADA_PORT or :8000)
 
 Every call that reaches Veo also logs a render_job post to the WP
-boards (card ada-render-job-wp-log) via backend/wp_client.py — kind=
-video meta for visibility + cost tracking. Fire-and-forget: it never
-fails a render, and hosts without wp-boards.env skip it silently.
+boards (card ada-render-job-wp-log) via backend/wp_door.py — kind=
+video meta for visibility + cost tracking, posted through board-api
+POST /wp (no wp-boards.env on the backend host, SEC-2048). Fire-and-
+forget: it never fails a render.
 """
 
 from __future__ import annotations
@@ -503,9 +504,10 @@ def _save(data: bytes) -> Path:
 
 # --- render_job board logging (card ada-render-job-wp-log) --------------
 # Every call that reaches Veo (submit or resume) lands one render_job
-# post on the WP boards so renders are visible and cost-trackable. The
-# write is fire-and-forget: it must never fail a render or hold _finish's
-# return, and hosts without wp-boards.env skip it silently.
+# post on the WP boards so renders are visible and cost-trackable —
+# via board-api POST /wp (backend/wp_door.py), never wp-boards.env.
+# The write is fire-and-forget: it must never fail a render or hold
+# _finish's return.
 
 _WP_TASKS: set[asyncio.Task] = set()
 
@@ -530,16 +532,15 @@ def _requested_by(runner: Any) -> str:
     return "/".join(p for p in (lane, user) if p) or "unknown"
 
 
-async def _post_render_job(env: dict[str, str], title: str,
-                           body: str, meta: dict[str, Any]) -> None:
+async def _post_render_job(title: str, body: str,
+                           meta: dict[str, Any]) -> None:
     try:
-        from backend import wp_client as wp
-        async with httpx.AsyncClient(
-                timeout=15, follow_redirects=True) as client:
-            res = await wp.create_post(client, env, title, body,
-                                       post_type="render_job", meta=meta)
+        from backend import wp_door as wp
+        res = await wp.create("render_job", title=title,
+                              content_html=body, meta=meta)
         if res.get("ok"):
-            logger.info("render_job posted: %s", res.get("link"))
+            logger.info("render_job posted: %s",
+                        wp.https(res.get("link") or ""))
         else:
             logger.warning("render_job post failed: %s", res.get("error"))
     except Exception as exc:
@@ -550,10 +551,9 @@ def _log_render_job(job: dict[str, Any], out: dict[str, Any]) -> None:
     """Schedule the render_job post for one finished call. Never raises,
     never blocks — a WP outage or slow board cannot touch the render."""
     try:
-        from backend import wp_client as wp
-        env = wp.env()
-        if not wp.configured(env):
-            return  # no wp-boards.env on this host — skip silently
+        from backend import wp_door as wp
+        if not wp.configured():
+            return  # no BOARD_API resolution — skip silently
         status = ("ok" if out.get("ok")
                   else "pending" if out.get("pending") else "error")
         err = str(out.get("error") or "")
@@ -594,7 +594,7 @@ def _log_render_job(job: dict[str, Any], out: dict[str, Any]) -> None:
                 + (f"<p>error: {err[:200]}</p>\n"
                    if status == "error" else ""))
         task = asyncio.create_task(
-            _post_render_job(env, title, body, meta))
+            _post_render_job(title, body, meta))
         _WP_TASKS.add(task)
         task.add_done_callback(_WP_TASKS.discard)
     except Exception as exc:

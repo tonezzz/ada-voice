@@ -84,7 +84,7 @@ tools:
   # boards WordPress write surface — card
   # ada-tool-consolidation-merge-overlapping-615ba9 (2026-11-24): the four
   # writers (wp_post/cpt_post/place_report/wp_chat_page) shared one
-  # backend door (wp_client -> boards.surf-thailand.com REST) and
+  # backend door (wp_door -> board-api POST /wp) and
   # collapsed into wp(action=post|record|place|chat_page); the old names
   # live on as tool_runner._ALIASES rows. Modules stay in tools.d/ as
   # implementation seats — only `wp` is manifest-declared.
@@ -93,6 +93,22 @@ tools:
     policy: read
     secondary_allowed: true
     timeout_s: 60
+  # wp_read/wp_update (2026-12-10, chaba card
+  # nesttools-ada-voice-wp-door-rewire / line-wp-site-manager P2+P3):
+  # the read + confirmed-write halves of the boards WP surface, landed
+  # door-ified — board-api POST /wp via backend/wp_door.py, no
+  # wp-boards.env on the backend host. wp_update keeps policy=confirmed
+  # (dispatch gate enforces confirmed=true/confirm_token).
+  wp_read:
+    module: wp_read
+    policy: read
+    secondary_allowed: true
+    timeout_s: 30
+  wp_update:
+    module: wp_update
+    policy: confirmed
+    secondary_allowed: true
+    timeout_s: 30
   devnest_news:
     module: devnest_news
     policy: confirmed

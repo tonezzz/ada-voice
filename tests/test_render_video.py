@@ -142,11 +142,12 @@ class RenderVideoTest(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
-        # Keep the render_job board log inert: an empty env means
-        # "not configured" so no test can post to a real board even on
-        # a host that has wp-boards.env. RenderJobWpLogTest patches it
-        # back per-test.
-        self._wp_env = patch("backend.wp_client.env", return_value={})
+        # Keep the render_job board log inert: configured()=False means
+        # "door not configured" so no test can post to a real board even
+        # on a host that can reach board-api. RenderJobWpLogTest patches
+        # it back per-test.
+        self._wp_env = patch("backend.wp_door.configured",
+                             return_value=False)
         self._wp_env.start()
         self.addCleanup(self._wp_env.stop)
         self.env = {"GEMINI_API_KEY": "test-key",
@@ -560,10 +561,6 @@ class RenderVideoTest(unittest.IsolatedAsyncioTestCase):
 
  
 
-WP_ENV = {"WP_SITE_URL": "https://b.example/wp", "WP_APP_USER": "u",
-          "WP_APP_PASSWORD": "p"}
-
-
 async def _drain_wp():
     """Let fire-and-forget render_job posts run to completion."""
     tasks = list(render._WP_TASKS)
@@ -572,10 +569,9 @@ async def _drain_wp():
 
 
 def _wp_patches(create):
-    """Stub wp_client so render_job logging sees a configured board."""
-    return (patch("backend.wp_client.env", return_value=dict(WP_ENV)),
-            patch("backend.wp_client.configured", return_value=True),
-            patch("backend.wp_client.create_post", create))
+    """Stub wp_door so render_job logging sees a configured board."""
+    return (patch("backend.wp_door.configured", return_value=True),
+            patch("backend.wp_door.create", create))
 
 
 class RenderJobWpLogTest(unittest.IsolatedAsyncioTestCase):
@@ -599,17 +595,17 @@ class RenderJobWpLogTest(unittest.IsolatedAsyncioTestCase):
                                 content_type="video/mp4")])
         create = AsyncMock(return_value={"ok": True, "id": 7,
                                          "link": "https://b/7"})
-        p_env, p_cfg, p_create = _wp_patches(create)
+        p_cfg, p_create = _wp_patches(create)
         with patch.object(render.httpx, "AsyncClient", factory), \
                 patch.dict("os.environ", self.env), \
-                p_env, p_cfg, p_create:
+                p_cfg, p_create:
             out = await render.run(_runner(), prompt="a paper boat")
             await _drain_wp()
         self.assertTrue(out["ok"])
         create.assert_awaited_once()
         args, kw = create.await_args
-        self.assertEqual(kw["post_type"], "render_job")
-        title = args[2]
+        self.assertEqual(args[0], "render_job")
+        title = kw["title"]
         self.assertRegex(
             title, r"^Render — a paper boat \d{4}-\d{2}-\d{2}$")
         meta = kw["meta"]
@@ -637,10 +633,10 @@ class RenderJobWpLogTest(unittest.IsolatedAsyncioTestCase):
         factory, _ = _client(post_resp=_submit_resp(
             status=429, payload={"error": {"message": "quota exceeded"}}))
         create = AsyncMock(return_value={"ok": True})
-        p_env, p_cfg, p_create = _wp_patches(create)
+        p_cfg, p_create = _wp_patches(create)
         with patch.object(render.httpx, "AsyncClient", factory), \
                 patch.dict("os.environ", self.env), \
-                p_env, p_cfg, p_create:
+                p_cfg, p_create:
             out = await render.run(_runner(), prompt="a boat")
             await _drain_wp()
         self.assertFalse(out["ok"])
@@ -657,10 +653,10 @@ class RenderJobWpLogTest(unittest.IsolatedAsyncioTestCase):
         factory, _ = _client(post_resp=_submit_resp(),
                              get_resp=_op_pending())
         create = AsyncMock(return_value={"ok": True})
-        p_env, p_cfg, p_create = _wp_patches(create)
+        p_cfg, p_create = _wp_patches(create)
         with patch.object(render.httpx, "AsyncClient", factory), \
                 patch.dict("os.environ", env), \
-                p_env, p_cfg, p_create:
+                p_cfg, p_create:
             out = await render.run(_runner(), prompt="a boat")
             await _drain_wp()
         self.assertTrue(out["pending"])
@@ -673,10 +669,10 @@ class RenderJobWpLogTest(unittest.IsolatedAsyncioTestCase):
             get_queue=[_op_done(),
                        FakeResp(200, content=MP4_BYTES)])
         create = AsyncMock(return_value={"ok": True})
-        p_env, p_cfg, p_create = _wp_patches(create)
+        p_cfg, p_create = _wp_patches(create)
         with patch.object(render.httpx, "AsyncClient", factory), \
                 patch.dict("os.environ", self.env), \
-                p_env, p_cfg, p_create:
+                p_cfg, p_create:
             out = await render.run(_runner(), operation=OP_NAME)
             await _drain_wp()
         self.assertTrue(out["ok"])
@@ -692,8 +688,8 @@ class RenderJobWpLogTest(unittest.IsolatedAsyncioTestCase):
         create = AsyncMock(return_value={"ok": True})
         with patch.object(render.httpx, "AsyncClient", factory), \
                 patch.dict("os.environ", self.env), \
-                patch("backend.wp_client.env", return_value={}), \
-                patch("backend.wp_client.create_post", create):
+                patch("backend.wp_door.configured", return_value=False), \
+                patch("backend.wp_door.create", create):
             out = await render.run(_runner(), prompt="a boat")
             await _drain_wp()
         self.assertTrue(out["ok"])
@@ -705,10 +701,10 @@ class RenderJobWpLogTest(unittest.IsolatedAsyncioTestCase):
             get_queue=[_op_done(),
                        FakeResp(200, content=MP4_BYTES)])
         create = AsyncMock(side_effect=RuntimeError("wp down"))
-        p_env, p_cfg, p_create = _wp_patches(create)
+        p_cfg, p_create = _wp_patches(create)
         with patch.object(render.httpx, "AsyncClient", factory), \
                 patch.dict("os.environ", self.env), \
-                p_env, p_cfg, p_create:
+                p_cfg, p_create:
             out = await render.run(_runner(), prompt="a boat")
             await _drain_wp()
         self.assertTrue(out["ok"])

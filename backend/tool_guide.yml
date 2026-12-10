@@ -785,8 +785,52 @@ wp: >-
   meta_written in a record result lists what actually stored — if the
   note says meta was skipped, tell the member the record saved but the
   fields need the plugin update; never claim fields that were dropped.
-  If ok:false mentions missing credentials, the site key isn't
-  configured — don't retry.
+  If ok:false says the board-api /wp door is unreachable, the write
+  door is down — say the site write failed, don't claim it was sent,
+  and don't retry in a loop.
+
+wp_read: >-
+  Read-only view of the boards WordPress site — use it whenever the
+  member asks what is on their site, whether something is up, or to
+  read back a post/draft. action=list returns id/title/status/link
+  rows: default is the 10 newest published posts; post_type='pages'
+  for pages or a CPT kind (expense/contact/reminder/asset/place/trip/
+  render_job — lesson/news/nest_job have their own surfaces) for
+  records; status='draft'/'private'/'trash'/'any' to see non-public
+  entries; person='tony|kk|nhong' filters POSTS by member tag;
+  search= does a WP search; limit= up to 20. action=get fetches one
+  entry by id= or slug= and returns the title + body TEXT — that text
+  is the draft preview (members have no wp-admin login, so a draft
+  link does not render for them — read the content aloud or paste it
+  in chat instead of sending the link). full=true returns the whole
+  body when the ~1200-char preview is not enough. To publish a draft
+  the member approved: wp_update id=<id> status='publish' (a
+  confirmed write — get the explicit yes first). Result links are
+  public when status=publish; anything else is login-gated — say so
+  instead of handing out a dead link. If ok:false says the door is
+  unreachable, the write door is down — don't retry.
+
+wp_update: >-
+  Change ONE existing post or page on the boards site — find the id
+  with wp_read first. Confirmed write: describe the exact change
+  ("publish the draft 'X'", "retitle post 21 to 'Y'"), get an explicit
+  yes, then call with confirmed=true — a bare call is denied and a
+  confirm_token from the denial may be passed back instead. Fields:
+  id= (required), post_type='posts'|'pages' (default posts — CPT
+  records like expense/contact/place/trip stay with their own tools),
+  title= replaces the title, content= REPLACES the whole body (it is
+  not appended — fetch the current text with wp_read first when the
+  edit is an addition), status='publish|draft|private|trash' moves
+  visibility — publish a previewed draft with status='publish', pull a
+  live post back with 'draft'/'private', 'trash' is restorable.
+  Publish flow: wp_post publish=false -> wp_read get the draft (the
+  returned content is the preview — members have no wp-admin login) ->
+  member says yes -> wp_update status=publish. The result carries
+  transition='draft -> publish' — narrate that, and only claim a link
+  is live when status=publish. If ok:false says 'no posts entry with
+  id', re-list with wp_read — ids come from the site, not memory. If
+  it says the door is unreachable, the write door is down — say the
+  change failed, don't claim it applied.
 
 weather_station: >-
   Live readings from the RK600 station at Michael's site via RikaCloud —

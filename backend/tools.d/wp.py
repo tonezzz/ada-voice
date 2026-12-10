@@ -4,8 +4,9 @@ merge-overlapping-615ba9, 2026-11-24).
 Audit result: cms_publish_page/cms_edit write the MDDB miniapp CMS
 (ada-cms-pages -> surf-thailand.com static lane) — a DIFFERENT sink, so
 they stay separate. The real overlap was on the boards WP side: four
-tools.d writers all hit the same backend door (wp_client ->
-boards.surf-thailand.com REST) and differed only in WP post type:
+tools.d writers all hit the same backend door (backend/wp_door.py ->
+board-api POST /wp -> boards.surf-thailand.com; no wp-boards.env on the
+backend host since SEC-2048) and differed only in WP post type:
 
     wp_post       -> post type 'post'    (free-form member post)
     cpt_post      -> CPTs expense/contact/reminder/asset (kind=)
@@ -18,8 +19,8 @@ implementation seats (not manifest-declared); this file dispatches on
 action= and delegates. The absorbed names live on as
 _tool_runner._ALIASES rows for one release.
 
-Env (wp-boards.env on the backend host): same as the absorbed tools —
-    WP_SITE_URL, WP_APP_USER, WP_APP_PASSWORD
+The WP plumbing is backend/wp_door.py — board-api POST /wp; this host
+holds no wp-boards.env (card nesttools-ada-voice-wp-door-rewire).
 """
 
 from __future__ import annotations

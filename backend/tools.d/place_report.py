@@ -12,7 +12,9 @@ LINE and ask "ร้านนี้ยังอยู่มั้ย", "สร�
 expects a page back (KNB-0574). This tool does the whole deterministic
 half in one call: expand the short URL, resolve name/coords, enrich with
 Nominatim (no key), publish a public WordPress post on the boards site
-via wp_client, and return public_url for the chat reply. The model still answers the actual
+via the board-api /wp door (backend/wp_door.py — no wp-boards.env on
+this host, card nesttools-ada-voice-wp-door-rewire SEC-2048), and
+return public_url for the chat reply. The model still answers the actual
 question in chat — the page is the durable artifact.
 
 Env:
@@ -30,7 +32,7 @@ from typing import Any
 
 import httpx
 
-from backend import wp_client as _wp
+from backend import wp_door as _wp
 
 NOMINATIM = os.environ.get(
     "ADA_PLACE_REPORT_NOMINATIM",
@@ -317,20 +319,17 @@ async def run(runner: Any, **args: Any) -> dict[str, Any]:
     summary = (f"Place report: {resolved['name'] or resolved['coords']} — "
                f"{(resolved['address'] or '')[:80]}")
     person = _person_for(runner)
-    env = _wp.env()
-    if not _wp.configured(env):
+    if not _wp.configured():
         return {"ok": False,
-                "error": "wp-boards.env missing on this host — say the "
+                "error": "board-api /wp door unreachable — say the "
                          "page could not be saved, don't claim it was sent"}
     try:
         async with httpx.AsyncClient(timeout=30,
                                      follow_redirects=True) as client:
-            tag_ids = [t for t in (
-                await _wp.ensure_tag(client, env, person),
-            ) if t]
-            post = await _wp.create_post(
-                client, env, title, _md_html(content),
-                tag_ids=tag_ids, status="publish", post_type="place")
+            post = await _wp.upsert(
+                "place", slug=slug, title=title,
+                content_html=_md_html(content), status="publish",
+                person=person, client=client)
     except Exception as exc:
         return {"ok": False,
                 "error": f"wp post failed ({type(exc).__name__}): "
@@ -348,7 +347,7 @@ async def run(runner: Any, **args: Any) -> dict[str, Any]:
         "coords": resolved["coords"],
         "resolved_url": resolved["resolved_url"],
         "wp_id": post.get("id"),
-        "public_url": post.get("link"),
+        "public_url": _wp.https(post.get("link") or ""),
     }
     out["note"] = (
         "send public_url back in the chat — it is already live on "

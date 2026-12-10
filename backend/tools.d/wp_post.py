@@ -9,14 +9,11 @@ WordPress site and hand back the link to send in chat.
 
 The kk lane members chat in LINE ("post to my site: ..." or a photo with
 a caption) and expect a live page back — card line-wp-site-manager
-(OPS-0640). This tool does the deterministic half: ensure the member tag
-exists, optionally upload archived LINE media, create the post, and
-return the public URL. The REST plumbing lives in backend/wp_client.py.
-
-Env (wp-boards.env on the backend host):
-    WP_SITE_URL     — e.g. https://boards.surf-thailand.com/wp
-    WP_APP_USER     — WP username the app password belongs to
-    WP_APP_PASSWORD — application password (24 chars, revocable)
+(OPS-0640). This tool does the deterministic half: tag the member,
+optionally upload archived LINE media, create the post, and
+return the public URL. The WP plumbing is backend/wp_door.py — every
+call goes through board-api POST /wp; this host holds no wp-boards.env
+(card nesttools-ada-voice-wp-door-rewire, SEC-2048).
 """
 
 from __future__ import annotations
@@ -25,7 +22,7 @@ from typing import Any
 
 import httpx
 
-from backend import wp_client as wp
+from backend import wp_door as wp
 
 DECLARATION = {
     "name": "wp_post",
@@ -74,44 +71,38 @@ async def run(runner: Any, **args: Any) -> dict:
         return {"ok": False, "error": f"person must be one of {wp.PEOPLE}"}
     if not title or not content:
         return {"ok": False, "error": "title and content required"}
-    env = wp.env()
-    if not wp.configured(env):
-        return {"ok": False,
-                "error": "wp-boards.env missing WP_SITE_URL/"
-                         "WP_APP_USER/WP_APP_PASSWORD on this host"}
 
     try:
         async with httpx.AsyncClient(timeout=30,
                                      follow_redirects=True) as client:
-            tag_id = await wp.ensure_tag(client, env, person)
-            if not tag_id:
-                return {"ok": False,
-                        "error": f"tag create failed for {person}"}
-
             media_id, media_src, media_note = None, "", ""
             if media_url:
                 local = wp.media_local_path(media_url)
                 if not local:
                     media_note = " (photo skipped — not found in archive)"
                 else:
-                    media_id, media_src = await wp.upload_media(
-                        client, env, local)
-                    if not media_id:
+                    up = await wp.upload_media_path(local, client=client)
+                    if up.get("ok"):
+                        media_id = up.get("id")
+                        media_src = wp.https(up.get("source_url") or "")
+                    else:
                         media_note = " (photo upload failed)"
 
             body = (f'<p><img src="{media_src}" alt=""/></p>\n'
                     if media_src else "") + wp.paragraphs(content)
 
-            res = await wp.create_post(
-                client, env, title, body, tag_ids=[tag_id] if tag_id else [],
+            res = await wp.create(
+                "posts", title=title, content_html=body,
                 status="publish" if publish else "draft",
-                featured_media=media_id)
+                featured_media=media_id, person=person,
+                client=client)
             if not res.get("ok"):
-                return res
+                return {"ok": False,
+                        "error": res.get("error") or "post create failed"}
             return {
                 "ok": True,
                 "id": res.get("id"),
-                "url": res.get("link"),
+                "url": wp.https(res.get("link") or ""),
                 "status": "publish" if publish else "draft",
                 "media_url": media_src or None,
                 "note": media_note or None,

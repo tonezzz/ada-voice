@@ -16,12 +16,15 @@ title, writes the CPT post + its registered meta, and uploads the
 archived photo as featured_media.
 
 The CPTs' post_tag taxonomy is NOT registered (chaba-boards plugin), so
-attribution rides the saved_by meta instead of wp_post's person tag.
+attribution rides the saved_by meta instead of wp_post's person tag —
+and the door call must NOT pass person=/tags= (WP would 400 the
+unregistered taxonomy).
 contact/asset upsert by slug (re-saving the same contact updates it);
 expense/reminder always create — each receipt/reminder is a new event.
 
-Env (wp-boards.env on the backend host): same as wp_post —
-    WP_SITE_URL, WP_APP_USER, WP_APP_PASSWORD
+The WP plumbing is backend/wp_door.py — every call goes through
+board-api POST /wp; this host holds no wp-boards.env (card
+nesttools-ada-voice-wp-door-rewire, SEC-2048).
 """
 
 from __future__ import annotations
@@ -32,7 +35,7 @@ from typing import Any
 
 import httpx
 
-from backend import wp_client as wp
+from backend import wp_door as wp
 
 KINDS = ("expense", "contact", "reminder", "asset")
 
@@ -121,17 +124,17 @@ def _collect_meta(kind: str, person: str,
     return meta, dropped
 
 
-async def _find_by_slug(client: httpx.AsyncClient, env: dict[str, str],
+async def _find_by_slug(client: httpx.AsyncClient,
                         kind: str, slug: str) -> int | None:
-    r = await wp.api(client, env, "GET", kind,
-                     params={"slug": slug, "status": "any", "per_page": 1})
-    rows = r.json() if r.status_code == 200 else []
+    res = await wp.list_posts(kind, slug=slug, status="any",
+                              per_page=1, client=client)
+    rows = res.get("posts") if res.get("ok") else None
     if isinstance(rows, list) and rows:
         return rows[0].get("id")
     return None
 
 
-async def _create(client: httpx.AsyncClient, env: dict[str, str],
+async def _create(client: httpx.AsyncClient,
                   kind: str, title: str, body: str, slug: str,
                   status: str, media_id: int | None,
                   meta: dict[str, str]) -> dict[str, Any]:
@@ -147,11 +150,10 @@ async def _create(client: httpx.AsyncClient, env: dict[str, str],
                                 {})):
         if attempt and not m and attempt == 1:
             continue  # meta minus saved_by is empty — jump to no-meta
-        res = await wp.create_post(client, env, title, body,
-                                   status=status,
-                                   featured_media=media_id,
-                                   post_type=kind, meta=m or None,
-                                   slug=slug)
+        res = await wp.create(kind, title=title, content_html=body,
+                              slug=slug, status=status,
+                              featured_media=media_id,
+                              meta=m or None, client=client)
         if res.get("ok"):
             res["meta_written"] = sorted(m)
             if attempt:
@@ -159,6 +161,7 @@ async def _create(client: httpx.AsyncClient, env: dict[str, str],
                     "saved_by skipped — live plugin <0.5.1" if attempt == 1
                     else "meta skipped — live plugin doesn't register "
                          "these keys yet")
+            res["link"] = wp.https(res.get("link") or "")
             return res
         if not m or not re.search(r"meta", res.get("error") or "", re.I):
             return res
@@ -186,11 +189,10 @@ async def run(runner: Any, **args: Any) -> dict:
     if kind == "expense" and "currency" not in meta:
         meta["currency"] = "THB"
 
-    env = wp.env()
-    if not wp.configured(env):
+    if not wp.configured():
         return {"ok": False,
-                "error": "wp-boards.env missing WP_SITE_URL/"
-                         "WP_APP_USER/WP_APP_PASSWORD on this host"}
+                "error": "board-api /wp door unreachable — BOARD_API "
+                         "unset and no default resolved"}
 
     title = _title(kind, name, meta)
     slug = str(args.get("slug") or "").strip().lower() or _slug(kind, name or title)
@@ -204,61 +206,62 @@ async def run(runner: Any, **args: Any) -> dict:
                 if not local:
                     media_note = " (photo skipped — not found in archive)"
                 else:
-                    media_id, media_src = await wp.upload_media(
-                        client, env, local)
-                    if not media_id:
+                    up = await wp.upload_media_path(local, client=client)
+                    if up.get("ok"):
+                        media_id = up.get("id")
+                        media_src = wp.https(up.get("source_url") or "")
+                    else:
                         media_note = " (photo upload failed)"
 
             body = (f'<p><img src="{media_src}" alt=""/></p>\n'
                     if media_src else "") + wp.paragraphs(content)
 
-            existing = (await _find_by_slug(client, env, kind, slug)
+            existing = (await _find_by_slug(client, kind, slug)
                         if kind in _UPSERT_KINDS else None)
             if existing:
-                payload: dict[str, Any] = {"title": title,
-                                           "content": body,
-                                           "status": status,
-                                           "meta": meta}
+                fields: dict[str, Any] = {"title": title,
+                                          "content_html": body,
+                                          "status": status}
                 if media_id:
-                    payload["featured_media"] = media_id
+                    fields["featured_media"] = media_id
                 meta_note, written = "", meta
-                r = await wp.api(client, env, "POST",
-                                 f"{kind}/{existing}", json=payload)
-                # Same degrade-on-400 as _create: drop saved_by first
-                # (registered only in plugin >=0.5.1), then all meta.
+                res = await wp.update(kind, id=existing, client=client,
+                                      meta=meta, **fields)
+                # Same degrade-on-meta-400 as _create: drop saved_by
+                # first (registered only in plugin >=0.5.1), then all
+                # meta — omitting meta leaves the stored keys alone.
                 for m in ({k: v for k, v in meta.items()
                            if k != "saved_by"}, None):
-                    if r.status_code == 200 or not meta or \
-                            "meta" not in (r.text or ""):
+                    if res.get("ok") or not meta or \
+                            "meta" not in (res.get("error") or ""):
                         break
                     written = m or {}
+                    kw = dict(fields)
                     if m:
-                        payload["meta"] = m
-                    else:
-                        payload.pop("meta", None)
-                    r = await wp.api(client, env, "POST",
-                                     f"{kind}/{existing}", json=payload)
+                        kw["meta"] = m
+                    res = await wp.update(kind, id=existing,
+                                          client=client, **kw)
                     meta_note = (
                         "saved_by skipped — live plugin <0.5.1" if m
                         else "meta skipped — live plugin doesn't "
                              "register these keys yet")
-                if r.status_code != 200:
+                if not res.get("ok"):
                     return {"ok": False,
-                            "error": f"{kind} update failed "
-                                     f"{r.status_code}: {r.text[:160]}"}
+                            "error": f"{kind} update failed: "
+                                     f"{res.get('error')}"}
                 note = " ".join(x for x in (media_note.strip(), meta_note)
                                 if x)
                 if dropped:
                     note = (note + " " if note else "") + \
                            f"ignored fields: {dropped}"
                 return {"ok": True, "id": existing,
-                        "url": wp.https(r.json().get("link") or ""),
+                        "url": wp.https(res.get("link") or ""),
                         "kind": kind, "title": title, "status": status,
                         "updated": True, "meta_written": sorted(written),
                         "media_url": media_src or None,
                         "note": note or None}
 
-            res = await _create(client, env, kind, title, body, slug,
+            res = await _create(client, kind, title, body, slug,
                                 status, media_id, meta)
             if not res.get("ok"):
                 return res

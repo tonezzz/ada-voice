@@ -622,7 +622,8 @@ _ALIASES: dict[str, str] = {
     "ada_board_write": "kanban",
     # boards-wp family — ada-tool-consolidation-merge-overlapping-615ba9
     # (2026-11-24): the four boards-WordPress writers shared one backend
-    # door (wp_client -> boards.surf-thailand.com REST) and collapse
+    # door (wp_door -> board-api POST /wp -> boards.surf-thailand.com)
+    # and collapse
     # into wp(action=post|record|place|chat_page). cms_publish_page/
     # cms_edit stay declared — they write the MDDB miniapp CMS, a
     # different sink. Arg names map 1:1; only the implied action= rides

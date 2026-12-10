@@ -13,8 +13,9 @@ opens ws://lane/ws?channel=web&chat_id=web-<member>&mode=text with the
 member's invite-redeemed key, so chat turns run on the real lane with
 persona, memory and tools — and outbound pushes are quota-free.
 
-Env (wp-boards.env on the backend host): same as wp_post —
-    WP_SITE_URL, WP_APP_USER, WP_APP_PASSWORD
+The WP plumbing is backend/wp_door.py — every call goes through
+board-api POST /wp; this host holds no wp-boards.env (card
+nesttools-ada-voice-wp-door-rewire, SEC-2048).
 """
 
 from __future__ import annotations
@@ -24,7 +25,7 @@ from typing import Any
 
 import httpx
 
-from backend import wp_client as wp
+from backend import wp_door as wp
 
 DECLARATION = {
     "name": "wp_chat_page",
@@ -103,26 +104,21 @@ async def run(runner: Any, **args: Any) -> dict:
         return {"ok": False,
                 "error": "status must be private|publish|draft"}
 
-    env = wp.env()
-    if not wp.configured(env):
-        return {"ok": False,
-                "error": "wp-boards.env missing WP_SITE_URL/"
-                         "WP_APP_USER/WP_APP_PASSWORD on this host"}
-
     try:
         async with httpx.AsyncClient(timeout=30,
                                      follow_redirects=True) as client:
             parent = await wp.ensure_page(
-                client, env, parent_slug, "Chat", _PARENT_FALLBACK_BODY,
-                status="private")
+                parent_slug, "Chat", _PARENT_FALLBACK_BODY,
+                status="private", client=client)
             if not parent.get("ok"):
                 return {"ok": False,
                         "error": f"parent page failed: "
                                  f"{parent.get('error')}"}
             res = await wp.ensure_page(
-                client, env, slug, f"Chat — {member.title()} (web)",
+                slug, f"Chat — {member.title()} (web)",
                 _embed_html(lane, member),
-                parent=int(parent.get("id") or 0), status=status)
+                parent=int(parent.get("id") or 0), status=status,
+                client=client)
             if not res.get("ok"):
                 return res
             return {
