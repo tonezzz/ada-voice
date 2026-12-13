@@ -4,7 +4,8 @@ The Live API picks the speaking voice from
 ``speech_config.voice_config.prebuilt_voice_config.voice_name`` at session
 connect — the same voices the Gemini app exposes in its "Gemini's voice"
 setting. Ada persists the chosen voice in a small per-instance JSON file so
-``ada_set_voice`` survives service restarts; each provider connects with the
+``ada_info action='persona_set_voice'`` survives service restarts; each
+provider connects with the
 resolved voice, so a mid-session switch only needs a provider reconnect.
 
 Resolution order: voice file -> GEMINI_LIVE_VOICE env -> "Kore".

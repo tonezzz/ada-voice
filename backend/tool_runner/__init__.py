@@ -483,11 +483,17 @@ class ToolRunner(
                     and not ops_read
                     and not tasks_list_read
                     and (name != "chat_send" or chat_doc_flow)) or (
-                name == "ada_persona" and "persona_write" in blocked
-                # *_voice actions absorbed ada_set_voice — that tool was
-                # never runner-side secondary-blocked (the provider gate
-                # covers live turns), so only set/reset keep the seat.
-                and action in ("set", "reset")
+                # agent.info collapse (OPS-2054): the absorbed
+                # ada_resolve_action kept a whole-tool secondary seat —
+                # now keyed per-action; and the persona set/reset pair
+                # keeps the persona_write seat under the persona_*
+                # spellings. *_voice actions stay exempt (the provider
+                # gate covers live turns).
+                name == "ada_info" and (
+                    action == "resolve"
+                    or (action in ("persona_set", "persona_reset")
+                        and "persona_write" in blocked)
+                )
             ):
                 self._log_session_event(
                     "tool_denied", tool=name,

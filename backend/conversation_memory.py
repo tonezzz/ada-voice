@@ -456,7 +456,7 @@ async def pending_action_proposals(limit: int = 5) -> list[dict[str, str]]:
 
 
 async def resolve_action_proposal(key: str, resolution: str) -> str:
-    """Mark a pending proposal applied|dismissed (ada_resolve_action tool)."""
+    """Mark a pending proposal applied|dismissed (ada_info action='resolve')."""
     if resolution not in ("applied", "dismissed"):
         return "resolution must be 'applied' or 'dismissed'"
     if os.environ.get("ADA_READ_ONLY") == "true":

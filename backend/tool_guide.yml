@@ -351,14 +351,18 @@ ada_ops: >-
   Absorbs ada_outcome, ada_usage_summary, ada_mddb_health,
   ada_decision_check, ada_deep_research, report_refresh.
 
-ada_persona: >-
-  action=set|show|reset manage the speaker's style prefs (knob=
+ada_info: >-
+  Agent self-reference behind one action= param. persona_set|show|
+  reset|list manage the speaker's style prefs (knob=
   tone/verbosity/formality/language/address_name/emoji/proactiveness +
   value=) — persist to their memory, apply immediately. person= manages
-  ANOTHER member's profile (full access; action='list' shows known HA
-  people). *_voice actions manage the speaking voice (absorbs
-  ada_set_voice): show_voice/list_voices report, set_voice voice=<name>
-  persists + applies after a brief reconnect pause.
+  ANOTHER member's profile (full access; action='persona_list' shows
+  known HA people). persona_*_voice actions manage the speaking voice
+  (absorbs ada_set_voice): persona_show_voice/persona_list_voices
+  report, persona_set_voice voice=<name> persists + applies after a
+  brief reconnect pause. action='resolve' marks a pending suggestion:
+  key= from the pending-suggestions list, resolution=applied|dismissed
+  after the user accepts/declines (absorbs ada_resolve_action).
 
 ada_enroll_speaker: >-
   who='speaker' enrolls the current voice from already-buffered audio —
@@ -491,10 +495,6 @@ cms_edit: >-
   langs, parent, children, run_now) — confirmed writes. Get real slugs
   from cms_read action='list' or reports-index; never guess. Absorbs
   cms_note_update, cms_delete_page, cms_automation.
-
-ada_resolve_action: >-
-  key= from the pending-suggestions list; resolution=applied|dismissed
-  after the user accepts/declines.
 
 devin: >-
   'dispatch' files an armed card on the kanban board — repo=

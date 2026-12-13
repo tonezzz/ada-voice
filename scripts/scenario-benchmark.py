@@ -258,8 +258,12 @@ def main() -> int:
     # collection) — prefer the ops store; the leader's /add embeds inline
     # and times out under embedding rate limits (see scenario-report.py).
     ap.add_argument("--mddb", default=os.environ.get("MDDB_OPS_URL")
-                    or os.environ.get("MDDB_BASE_URL")
-                    or "http://127.0.0.1:11023/v1")
+                    or "http://100.123.163.11:11025/v1")
+    # ada-cms-pages writes (benchmark-*, auto-report page) belong to the
+    # content plane :11027 — separate base (MEM-0545 split; same env
+    # convention as backend/mddb_client.py MDDB_CMS_URL).
+    ap.add_argument("--mddb-cms", default=os.environ.get("MDDB_CMS_URL")
+                    or "http://100.102.134.91:11027/v1")
     ap.add_argument("--keys-file", default=os.environ.get("ADA_KEYS_FILE")
                     or "")
     ap.add_argument("--dry-run", action="store_true")
@@ -469,7 +473,7 @@ def main() -> int:
             for w in bcheck["warnings"]:
                 print(f"  meta warning: {w}", file=sys.stderr)
             if bcheck["ok"]:
-                _post(f"{args.mddb.rstrip('/')}/add", {
+                _post(f"{args.mddb_cms.rstrip('/')}/add", {
                     "collection": "ada-cms-pages", "key": f"benchmark-{args.suite}",
                     "lang": "en", "contentMd": md,
                     "meta": bmeta,
@@ -515,7 +519,7 @@ def main() -> int:
         for w in wcheck["warnings"]:
             print(f"  meta warning: {w}", file=sys.stderr)
         if wcheck["ok"]:
-            _post(f"{args.mddb.rstrip('/')}/add", {
+            _post(f"{args.mddb_cms.rstrip('/')}/add", {
                 "collection": "ada-cms-pages", "key": "auto-report", "lang": "en",
                 "contentMd": worthy_md,
                 "meta": wmeta,

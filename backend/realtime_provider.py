@@ -40,6 +40,7 @@ from backend.tool_runner import (
     _resolve_alias,
     _alias_call_args,
     _PERSONA_VOICE_ACTIONS,
+    _ADA_INFO_VOICE_ACTIONS,
     normalize_tool_result,
 )
 
@@ -119,7 +120,9 @@ CALENDAR_TOOLS = {
     # tasks_complete/tasks_move collapsed into tasks(action=add|list|done|
     # move); the absorbed names live on as tool_runner._ALIASES.
     "tasks",
-    "ada_resolve_action",
+    # agent.info collapse (OPS-2054): ada_resolve_action folded into
+    # ada_info action='resolve' — ada_info is a self-reference decl, not
+    # calendar-scoped, so it stays out of this exclusion family.
 }
 
 # Same constant pattern as CALENDAR_TOOLS: lets ADA_EXCLUDED_TOOLS strip the
@@ -163,8 +166,8 @@ CALENDAR_INSTRUCTIONS = (
     "pass them back exactly as returned. "
     "When the session context lists pending suggestions from earlier conversations, offer each "
     "once, briefly and early in the conversation; if the user accepts, restate the details, call "
-    "the matching calendar/task tool with confirmed=true, then call ada_resolve_action with the "
-    "shown key and resolution 'applied'. If declined, call ada_resolve_action with 'dismissed'. "
+    "the matching calendar/task tool with confirmed=true, then call ada_info action='resolve' with the "
+    "shown key and resolution 'applied'. If declined, call ada_info action='resolve' with 'dismissed'. "
     "When the user states a plan, appointment, or reminder intention unprompted, proactively "
     "offer to put it on the calendar or task list instead of waiting to be asked. "
     "When a day has no sessions the plan_day digest says so rather than guessing."
@@ -404,7 +407,10 @@ _CLAIM_BACKING_ACTIONS = {
     "printer": frozenset({"repair"}),
     "drive": frozenset({"update"}),
     "yt": frozenset({"cast", "stop"}),
-    "ada_persona": frozenset({"set", "reset", "set_voice"}),
+    # agent.info collapse: persona writes + voice set + resolve kept
+    # their claim-backing seats under the canonical action= names.
+    "ada_info": frozenset({
+        "persona_set", "persona_reset", "persona_set_voice", "resolve"}),
     "cast_to_screen": frozenset({
         "nav", "play", "image", "audio", "cast", "shortcut", "stop",
         "layout", "zoom", "unzoom", "uplink", "uplink-stop", "say"}),
@@ -416,7 +422,9 @@ _CLAIM_BACKING_TOOLS = frozenset({
     "tv_action", "gev_command", "cctv_wall", "vcast_gesture",
     "ada_render_video", "ada_member_keys", "ada_device_acl",
     "speaker_profiles", "ada_track_device", "voice_fx",
-    "ada_resolve_action", "report_habit_observation",
+    "report_habit_observation",
+    # agent.info collapse: ada_resolve_action's whole-tool seat moved to
+    # the ada_info action='resolve' entry in _CLAIM_BACKING_ACTIONS.
 })
 
 
@@ -712,9 +720,9 @@ ACTUATING_TOOLS = frozenset({
     # (action=cast|stop) — the canonical name holds the seat,
     # actuation keyed per-action at the call site below.
     "yt", "cast_to_screen",
-    # tools-merge-meta-voice: ada_set_voice folded into
-    # ada_persona(*_voice actions) — set_voice gated per-action
-    # at the call site below.
+    # tools-merge-meta-voice + agent.info collapse: ada_set_voice folded
+    # into ada_info action='persona_set_voice' — set_voice gated
+    # per-action at the call site below.
     "devin_dispatch",
     "calendar_write",
     # tools-merge-tasks-status: the merged tasks tool holds the absorbed
@@ -722,10 +730,10 @@ ACTUATING_TOOLS = frozenset({
     # same name-keyed convention as the other merged actuators.
     "tasks",
 })
-# tools-merge-meta-voice: ada_set_voice's actuating seat (it drops the
-# live session for a reconnect) moved to ada_persona action='set_voice' —
-# counted per-call at the budget check since persona's other actions are
-# reads.
+# tools-merge-meta-voice + agent.info collapse: ada_set_voice's actuating
+# seat (it drops the live session for a reconnect) moved to ada_info
+# action='persona_set_voice' — counted per-call at the budget check since
+# persona's other actions are reads.
 
 # 'confirmed=true' in a tool arg is only honored when the user's own
 # speech affirms — otherwise the model could self-certify past the
@@ -2114,14 +2122,18 @@ def _builtin_declarations() -> list[dict[str, Any]]:
                 "additionalProperties": False,
             },
         }, {
-            # tools-merge-meta-voice: absorbed ada_set_voice — the
-            # *_voice actions manage the actual speaking voice;
-            # set_voice persists and applies after a brief reconnect.
-            "name": "ada_persona",
+            # agent-meta-tools-collapse follow-up (OPS-2054): ada_persona +
+            # ada_resolve_action folded into one self-reference decl.
+            # action=persona_* manages style prefs, persona_*_voice the
+            # speaking voice (absorbs ada_persona + ada_set_voice); action=
+            # 'resolve' settles pending proposals (absorbs ada_resolve_
+            # action). The absorbed names stay callable as _ALIASES rows.
+            "name": "ada_info",
             "description": (
-                "Read/adjust a speaker's style preferences — action=set|show|reset|"
-                "list, person= targets another member. The *_voice actions manage "
-                "the speaking voice (absorbs ada_set_voice)."
+                "Agent self-reference — persona_set|show|reset|list + "
+                "persona_*_voice manage style/voice prefs (absorbs "
+                "ada_persona); action='resolve' settles a pending "
+                "proposal (absorbs ada_resolve_action)."
             ),
             "behavior": types.Behavior.NON_BLOCKING,
             "parameters_json_schema": {
@@ -2129,34 +2141,46 @@ def _builtin_declarations() -> list[dict[str, Any]]:
                 "properties": {
                     "action": {
                         "type": "string",
-                        "enum": ["set", "show", "reset", "list",
-                                 "set_voice", "show_voice",
-                                 "list_voices"],
+                        "enum": ["persona_set", "persona_show",
+                                 "persona_reset", "persona_list",
+                                 "persona_set_voice",
+                                 "persona_show_voice",
+                                 "persona_list_voices",
+                                 "resolve"],
                     },
                     "knob": {
                         "type": "string",
                         "enum": ["tone", "verbosity", "formality", "language",
                                  "address_name", "emoji", "proactiveness"],
-                        "description": "Required for set. tone=warm/direct/professional/playful; verbosity=brief/normal/detailed; formality=casual/polite/formal; language=auto/en/th; sassiness=none/light/playful; proactiveness=minimal/normal/proactive.",
+                        "description": "action=persona_set: required — the preference to change. tone=warm/direct/professional/playful; verbosity=brief/normal/detailed; formality=casual/polite/formal; language=auto/en/th; sassiness=none/light/playful; proactiveness=minimal/normal/proactive.",
                     },
                     "value": {
                         "type": "string",
-                        "description": "Required for set — the new value (address_name takes free text; emoji takes true/false).",
+                        "description": "action=persona_set: required — the new value (address_name takes free text; emoji takes true/false).",
                     },
                     "person": {
                         "type": "string",
                         "description": (
-                            "Optional. Target another person's profile instead of the "
-                            "current speaker — a Home Assistant person entity "
-                            "('person.kk') or a person's name ('KK'). Requires a "
-                            "full-access caller; use action 'list' first to see "
-                            "known people."
+                            "persona actions: target another person's profile "
+                            "instead of the current speaker — a Home Assistant "
+                            "person entity ('person.kk') or a person's name "
+                            "('KK'). Requires a full-access caller; use action "
+                            "'persona_list' first to see known people."
                         ),
                     },
                     "voice": {
                         "type": "string",
                         "enum": list(voice_config.GEMINI_VOICES),
-                        "description": "Required for set_voice — the Gemini Live voice name.",
+                        "description": "action=persona_set_voice: required — the Gemini Live voice name.",
+                    },
+                    "key": {
+                        "type": "string",
+                        "description": "action=resolve: proposal key, e.g. 'action-2026-09-22-abc123-0'.",
+                    },
+                    "resolution": {
+                        "type": "string",
+                        "enum": ["applied", "dismissed"],
+                        "description": "action=resolve: applied|dismissed.",
                     },
                 },
                 "required": ["action"],
@@ -2585,27 +2609,6 @@ def _builtin_declarations() -> list[dict[str, Any]]:
                     },
                 },
                 "required": ["action"],
-                "additionalProperties": False,
-            },
-        }, {
-            "name": "ada_resolve_action",
-            "description": (
-                "Mark a pending action proposal applied or dismissed — key= from "
-                "the pending-suggestions list after the user decides."
-            ),
-            "parameters_json_schema": {
-                "type": "object",
-                "properties": {
-                    "key": {
-                        "type": "string",
-                        "description": "Proposal key, e.g. 'action-2026-09-22-abc123-0'.",
-                    },
-                    "resolution": {
-                        "type": "string",
-                        "enum": ["applied", "dismissed"],
-                    },
-                },
-                "required": ["key", "resolution"],
                 "additionalProperties": False,
             },
         }, {
@@ -3389,17 +3392,19 @@ class GeminiLiveProvider(RealtimeProvider):
             "session elaborates raw ideas into connected items later — do not rewrite them."
             "When the user reports how something turned out ('that worked', 'it failed'), call "
             "ada_ops action='outcome' on the memory it applies to — find the key with ada_memory_search if needed. "
-            "ada_persona manages the current speaker's stored style preferences (tone, verbosity, "
+            "ada_info's persona_* actions manage the current speaker's stored style preferences (tone, verbosity, "
             "formality, language, address-name, emoji, sassiness, proactiveness): when the user asks you to "
-            "change how you speak or address them, call ada_persona set — it persists across "
+            "change how you speak or address them, call ada_info action='persona_set' — it persists across "
             "sessions and applies immediately; saved preferences may also arrive as a (system) "
             "note at session start — honor them without announcing the mechanism. "
             "To check or change ANOTHER household member's profile, pass person ('KK' or "
-            "'person.kk') — action 'list' shows the Home Assistant people Ada knows. "
-            "ada_persona's *_voice actions change your actual speaking voice — a different "
-            "preference from persona style: 'show_voice'/'list_voices' report the active voice "
-            "and options, 'set_voice' persists "
+            "'person.kk') — action 'persona_list' shows the Home Assistant people Ada knows. "
+            "ada_info's persona_*_voice actions change your actual speaking voice — a different "
+            "preference from persona style: 'persona_show_voice'/'persona_list_voices' report the active voice "
+            "and options, 'persona_set_voice' persists "
             "the choice and applies it after a brief reconnect with a short pause. "
+            "ada_info action='resolve' marks a pending suggestion applied or dismissed "
+            "(key= from the pending-suggestions list, resolution=applied|dismissed). "
             "When calling any search or recall tool, always write a fully self-contained query: "
             "resolve 'it', 'that one', 'the same service', and similar references using the "
             "conversation so far — never pass a bare pronoun as the query. "
@@ -4258,14 +4263,16 @@ class GeminiLiveProvider(RealtimeProvider):
             logger.warning("session=%s research send_text_turn failed: %s",
                            self.session_id, exc)
 
-    # --- ada_set_voice: persisted voice + idle-gated session swap ---
+    # --- ada_info persona_*_voice: persisted voice + idle-gated session swap ---
 
     def _set_voice(self, args: dict) -> str:
-        """ada_persona's *_voice actions (absorbed ada_set_voice) — persist a
-        new Gemini Live voice, then apply it by reconnecting this session
-        once the spoken acknowledgement finishes."""
-        action = str(args.get("action") or "set_voice").strip() or "set_voice"
-        if action in ("show", "list", "show_voice", "list_voices"):
+        """ada_info's persona_*_voice actions (absorbed ada_set_voice) —
+        persist a new Gemini Live voice, then apply it by reconnecting
+        this session once the spoken acknowledgement finishes."""
+        action = str(args.get("action") or "persona_set_voice").strip() \
+            or "persona_set_voice"
+        if action in ("persona_show_voice", "persona_list_voices",
+                      "show_voice", "list_voices", "show", "list"):
             return (
                 f"Current voice: {voice_config.current_voice()}. "
                 f"Available voices: {', '.join(voice_config.GEMINI_VOICES)}."
@@ -5598,9 +5605,10 @@ class GeminiLiveProvider(RealtimeProvider):
                                            **dict(call.args or {})}
                                 # Surrogate-arg remap rides along so the
                                 # ws path honors the same contract as
-                                # runner.execute (tools-merge-meta-voice:
-                                # ada_set_voice's action=set|show|list must
-                                # land on persona's *_voice actions).
+                                # runner.execute (agent.info collapse:
+                                # ada_set_voice/ada_persona's old action
+                                # spellings must land on ada_info's
+                                # persona_* names).
                                 _merged = _alias_call_args(
                                     _call_name, _merged)
                                 call = call.model_copy(update={
@@ -5656,9 +5664,9 @@ class GeminiLiveProvider(RealtimeProvider):
                                 .strip().lower() == "repair") or (
                                 # ada_set_voice's old seat: persona's
                                 # set_voice drops the session to reconnect.
-                                call.name == "ada_persona"
+                                call.name == "ada_info"
                                 and str(_cargs_probe.get("action") or "")
-                                .strip().lower() == "set_voice") or _yt_actuates:
+                                .strip().lower() == "persona_set_voice") or _yt_actuates:
                             actuations_this_turn += 1
                         if tool_calls_this_turn > tool_budget:
                             if not budget_hit:
@@ -5902,18 +5910,19 @@ class GeminiLiveProvider(RealtimeProvider):
                             yield ProviderEvent("habit_observation", args)
                             result = {"output": "Observation delivered to the habit monitor"}
                         elif (
-                            # tools-merge-meta-voice: ada_decision_check ->
-                            # ada_ops action='check'; ada_set_voice ->
-                            # ada_persona *_voice actions. usage/health/
-                            # research keep their old ungated seats.
+                            # tools-merge-meta-voice + agent.info collapse:
+                            # ada_decision_check -> ada_ops action='check';
+                            # ada_set_voice -> ada_info persona_*_voice
+                            # actions. usage/health/research keep their old
+                            # ungated seats.
                             (call.name == "ada_session_recall"
                              or (call.name == "ada_ops"
                                  and str((call.args or {}).get("action")
                                          or "").lower() == "check")
-                             or (call.name == "ada_persona"
+                             or (call.name == "ada_info"
                                  and str((call.args or {}).get("action")
                                          or "").lower()
-                                 in _PERSONA_VOICE_ACTIONS))
+                                 in _ADA_INFO_VOICE_ACTIONS))
                             # scope='history' absorbed ada_ha_recall, which was
                             # never secondary-blocked — keep that access.
                             and not (call.name == "ada_session_recall"
@@ -5953,9 +5962,9 @@ class GeminiLiveProvider(RealtimeProvider):
                                     on_slow=self._on_recall_slow,
                                 )
                                 result = {"output": recall_status}
-                        elif (call.name == "ada_persona"
+                        elif (call.name == "ada_info"
                               and str((call.args or {}).get("action")
-                                      or "").lower() in _PERSONA_VOICE_ACTIONS):
+                                      or "").lower() in _ADA_INFO_VOICE_ACTIONS):
                             # absorbed ada_set_voice — provider-side so the
                             # idle-gated reconnect can run.
                             result = {"output": self._set_voice(dict(call.args or {}))}

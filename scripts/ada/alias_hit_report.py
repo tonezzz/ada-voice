@@ -58,6 +58,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parent.parent.parent
 sys.path.insert(0, str(REPO))
 from backend.report_meta import validate_report_meta  # noqa: E402
+from backend.mddb_planes import plane_base_for  # noqa: E402
 
 DATA_DIR = Path(os.environ.get(
     "ADA_TRANSCRIPT_DIR", os.path.expanduser("~/.local/share/ada/transcripts"))
@@ -426,7 +427,7 @@ def main() -> int:
                     help="rollup JSON path (default <data>/runs/"
                          "alias-hits/<today>.json; '-' = stdout)")
     ap.add_argument("--mddb", default=os.environ.get(
-        "MDDB_BASE_URL", "http://127.0.0.1:11023/v1"))
+        "MDDB_BASE_URL") or plane_base_for(CMS_COLLECTION))
     ap.add_argument("--dry-run", action="store_true",
                     help="print the page + JSON; do not publish")
     args = ap.parse_args()

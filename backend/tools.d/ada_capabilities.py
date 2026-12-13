@@ -108,7 +108,7 @@ _GROUPS = (
      {"speaker_profiles", "ada_render_image", "ada_render_video",
       "ada_look", "voice_fx", "percussion", "set_facial_expression",
       "ada_adobe_stock", "gs_capture_eval"},
-     ("ada_persona", "ada_enroll", "speaker_", "ada_render", "ada_look",
+     ("ada_info", "ada_enroll", "speaker_", "ada_render", "ada_look",
       "voice_fx", "percussion", "set_facial", "ada_adobe", "gs_capture")),
     ("comms & chat",
      {"chat_send"},
@@ -118,9 +118,9 @@ _GROUPS = (
      set(),
      {"web_search", "weather_station", "get_rk600_weather",
       "ada_market_quote", "ada_device_acl", "ada_member_keys",
-      "ada_track_device", "ada_resolve_action"},
+      "ada_track_device"},
      ("web_", "weather_", "get_rk", "ada_market", "ada_device",
-      "ada_member", "ada_track", "ada_resolve")),
+      "ada_member", "ada_track")),
 )
 _FALLBACK_GROUP = "misc"
 _LAYER_PRIORITY = {"builtin": 0, "dropin": 1, "guest": 2}

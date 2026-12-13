@@ -23,6 +23,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from backend.report_meta import validate_report_meta  # noqa: E402
+from backend.mddb_planes import plane_base_for  # noqa: E402
 
 
 def _post(url: str, payload: dict, timeout: int = 60) -> dict:
@@ -42,13 +43,13 @@ def _first(meta: dict, name: str) -> str:
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("--mddb", default=os.environ.get(
-        "MDDB_BASE_URL", "http://127.0.0.1:11023/v1"))
+    ap.add_argument("--mddb", default=os.environ.get("MDDB_BASE_URL"))
     ap.add_argument("--collection", default=os.environ.get(
         "ADA_CMS_COLLECTION", "ada-cms-pages"))
     ap.add_argument("--all-kinds", action="store_true",
                     help="audit every doc, not just kind page|report")
     args = ap.parse_args()
+    args.mddb = args.mddb or plane_base_for(args.collection)
 
     try:
         res = _post(f"{args.mddb.rstrip('/')}/search",

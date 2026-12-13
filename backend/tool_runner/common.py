@@ -187,7 +187,10 @@ SECONDARY_BLOCKED_TOOLS = (
         # resolved name holds the seat, and _execute_gated carves the
         # read path (no status/safety args) back out so a guest can still
         # ask what is broken — only writes stay blocked.
-        "ha_confidence", "ada_resolve_action",
+        "ha_confidence",
+        # agent.info collapse: ada_resolve_action folded into ada_info —
+        # the per-action secondary gate lives in _execute_gated keyed on
+        # action='resolve' (the resolved name no longer holds a seat).
     }
 )
 
@@ -203,7 +206,7 @@ SPEAKER_STALE_S = float(os.environ.get("ADA_SPEAKER_STALE_S", "90"))
 
 # Group tokens accepted in rendered `session_security.secondary_blocked`
 # config — SSOT declares groups, code owns the tool-name expansion.
-# "persona_write" is a pseudo-token gating ada_persona set/reset only.
+# "persona_write" is a pseudo-token gating ada_info persona_set/reset only.
 _SECONDARY_BLOCKED_GROUPS = {
     "control": CONTROL_TOOLS,
     "memory_write": MEMORY_WRITE_TOOLS,
@@ -553,11 +556,15 @@ _ALIASES: dict[str, str] = {
     "vcast_list": "cast_to_screen",
     "vcast_status": "cast_to_screen",
     "vcast_shortcut": "cast_to_screen",
-    # meta/voice family — tools-merge-meta-voice (2026-10-05): 8 -> 3.
-    # ada_set_voice folds into ada_persona (*_voice actions); the five
-    # ops/meta tools fold into the new ada_ops action= tool; guest_register
-    # folds into ada_enroll_speaker who='guest'.
-    "ada_set_voice": "ada_persona",
+    # meta/voice family — agent-meta-tools-collapse follow-up
+    # (OPS-2054, card ada-voice-implement-agent-info-decl-brid): the
+    # self-reference tools fold into one ada_info(action=...) decl.
+    # ada_persona and ada_resolve_action keep their impl seats as alias
+    # keys; ada_set_voice's earlier fold now chains straight to ada_info
+    # (alias rows may not chain — tool-lint).
+    "ada_persona": "ada_info",
+    "ada_resolve_action": "ada_info",
+    "ada_set_voice": "ada_info",
     "ada_outcome": "ada_ops",
     "ada_usage_summary": "ada_ops",
     "ada_mddb_health": "ada_ops",
@@ -698,10 +705,13 @@ _ALIAS_ARG_DEFAULTS: dict[str, dict[str, Any]] = {
     "vcast_list": {"action": "list"},
     "vcast_status": {"action": "status"},
     "vcast_shortcut": {"action": "shortcut"},
-    # ada_set_voice's caller-supplied action (set|show|list) collides with
-    # ada_persona's own actions — the implied action plus the
-    # _alias_call_args remap land it on the *_voice forms instead.
-    "ada_set_voice": {"action": "set_voice"},
+    # ada_set_voice's implied action rides under the caller's action= and
+    # _alias_call_args remaps the whole set onto the persona_*_voice
+    # names (agent.info collapse — see the _alias_call_args branches).
+    "ada_set_voice": {"action": "persona_set_voice"},
+    # agent.info collapse — ada_resolve_action's whole surface is
+    # action='resolve' + key/resolution (which already match 1:1).
+    "ada_resolve_action": {"action": "resolve"},
     "ada_outcome": {"action": "outcome"},
     "ada_usage_summary": {"action": "usage"},
     "ada_mddb_health": {"action": "health"},
@@ -913,16 +923,35 @@ def _alias_call_args(alias: str, args: dict[str, Any]) -> dict[str, Any]:
                 if k in args:
                     args["url"] = args.pop(k)
                     break
+    elif alias == "ada_persona":
+        # ada_persona(action=set|show|reset|list|*_voice, ...) -> ada_info
+        # action=persona_* — the absorbed verbs move under the persona_
+        # prefix; already-canonical persona_* spellings and unknown
+        # actions pass through so bogus values still error honestly in
+        # ada_info instead of silently becoming a persona write.
+        sub = str(args.pop("action", "") or "show").strip().lower()
+        args["action"] = {
+            "set": "persona_set", "show": "persona_show",
+            "reset": "persona_reset", "list": "persona_list",
+            "set_voice": "persona_set_voice",
+            "show_voice": "persona_show_voice",
+            "list_voices": "persona_list_voices",
+        }.get(sub, sub or "persona_show")
     elif alias == "ada_set_voice":
-        # ada_set_voice(action=set|show|list, voice) -> ada_persona
-        # (action=<sub>_voice, voice). The absorbed action names collide
-        # with persona's own set/show/list, so remap onto the *_voice
-        # forms; an already-remapped or unknown action passes through
-        # untouched (bogus actions must not silently become voice sets).
+        # ada_set_voice(action=set|show|list, voice) -> ada_info
+        # (action=persona_*_voice, voice). The absorbed action names
+        # collide with persona's own set/show/list, so remap onto the
+        # *_voice forms; an already-remapped or unknown action passes
+        # through untouched (bogus actions must not silently become
+        # voice sets).
         sub = str(args.pop("action", "") or "set").strip().lower()
         args["action"] = {
-            "set": "set_voice", "show": "show_voice", "list": "list_voices",
-        }.get(sub, sub or "set_voice")
+            "set": "persona_set_voice", "show": "persona_show_voice",
+            "list": "persona_list_voices",
+            "set_voice": "persona_set_voice",
+            "show_voice": "persona_show_voice",
+            "list_voices": "persona_list_voices",
+        }.get(sub, sub or "persona_set_voice")
     elif alias in ("sys_show_uploaded_document", "process_document_upload",
                    "doc_upload_card_action"):
         # chaba-side doc-upload card actions -> chat_send(doc=..., key, op):
@@ -950,6 +979,13 @@ _REMEMBER_NONBANK_KINDS = frozenset({"vocab", "habit", "guest"})
 # runner's ada_persona serves the REST/alias path.
 _PERSONA_VOICE_ACTIONS = frozenset(
     {"set_voice", "show_voice", "list_voices"})
+
+# ada_info's absorbed persona voice seats (agent.info collapse,
+# OPS-2054) — the canonical action= spellings the provider intercepts on
+# live sessions. The runner's ada_info translates these back to the
+# *_voice names before delegating to ada_persona.
+_ADA_INFO_VOICE_ACTIONS = frozenset(
+    {"persona_set_voice", "persona_show_voice", "persona_list_voices"})
 
 
 def _first(value: list[str] | None) -> str | None:

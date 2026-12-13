@@ -1300,7 +1300,6 @@ def ada_adobe_stock_reuse(campaign_idea: str, compact: bool = False) -> str:
         }, ensure_ascii=False, indent=2)
 
 
-@mcp.tool()
 def ada_self_verify() -> str:
     """Generate an evidence-bound verification code for the read-only bridge."""
     checks: dict[str, Any] = {
@@ -2110,7 +2109,6 @@ def ada_spend_summary() -> str:
         }, ensure_ascii=False, indent=2)
 
 
-@mcp.tool()
 def ada_self_test() -> str:
     """Run the fixed local Ada bridge contract test without external inputs.
 
@@ -2524,7 +2522,6 @@ def _audit_log(tool_name: str, kwargs: dict[str, Any], result: Any,
         pass
 
 
-@mcp.tool()
 def ada_bridge_info() -> str:
     """Report which bridge copy is serving: version, tool list, features.
 
@@ -2554,6 +2551,45 @@ def ada_bridge_info() -> str:
         "workspace": str(WORKSPACE),
         "board_api": BOARD_API,
     }, ensure_ascii=False, indent=2)
+
+
+# agent-meta-tools-collapse follow-up (OPS-2054): the three bridge probe
+# tools folded into one ada_info(action=...) decl, matching the canonical
+# agent.info row in chaba ssot.tools.yml. The impl functions above stay
+# importable under their old names; the absorbed tool names remain
+# callable as registered aliases (below) so existing clients don't break.
+_ADA_INFO_IMPLS = {
+    "self_test": ada_self_test,
+    "self_verify": ada_self_verify,
+    "bridge_info": ada_bridge_info,
+}
+
+
+@mcp.tool()
+def ada_info(action: str) -> str:
+    """Agent self-reference — action='self_test'|'self_verify'|
+    'bridge_info' (absorbs ada_self_test/ada_self_verify/ada_bridge_info)."""
+    impl = _ADA_INFO_IMPLS.get(str(action or "").strip().lower())
+    if impl is None:
+        return json.dumps({
+            "ok": False,
+            "operation": "info",
+            "error": (f"unknown ada_info action {action!r} — expected "
+                      "self_test|self_verify|bridge_info"),
+            "mutations_performed": [],
+        }, ensure_ascii=False, indent=2)
+    return impl()
+
+
+# Absorbed names stay callable as hidden aliases — registered via the
+# mcp.tool() CALL form (no @decorator on the def) so they land in
+# _tool_manager._tools like every tool but stay invisible to
+# gen-tool-surfaces' _mcp_tool_names AST decl scan: same hidden-alias
+# pattern as tool_runner._ALIASES on the voice side. Registered before
+# _install_call_audit() so they get the JSONL call audit.
+mcp.tool()(ada_self_test)
+mcp.tool()(ada_self_verify)
+mcp.tool()(ada_bridge_info)
 
 
 def _install_call_audit() -> None:

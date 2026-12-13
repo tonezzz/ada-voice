@@ -73,8 +73,8 @@ def _scenario_of(key: str) -> str:
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--mddb", default=os.environ.get("MDDB_BASE_URL")
-                    or "http://127.0.0.1:11023/v1")
+    ap.add_argument("--mddb", default=os.environ.get("MDDB_OPS_URL")
+                    or "http://100.123.163.11:11025/v1")
     ap.add_argument("--dry-run", action="store_true")
     args = ap.parse_args()
 
