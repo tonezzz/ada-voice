@@ -15,13 +15,20 @@ logger = logging.getLogger("tools")
 MDDB_BASE_URL = os.environ.get("MDDB_BASE_URL", "http://127.0.0.1:11023/v1")
 # Ops store: high-volume append-only telemetry lives on a separate
 # no-embedding instance so the leader's vector index stays small.
-# Unset -> everything routes to the leader (single-store behaviour).
-MDDB_OPS_URL = (os.environ.get("MDDB_OPS_URL") or "").rstrip("/")
+# Defaults to the canonical ops plane — an unset var used to mean
+# "route ops collections to the leader", which post-split silently
+# lands them on :11023 residue (KNB-2258: events/snapshots stragglers).
+# Lab/single-store deployments pin an explicit base_url, which already
+# disables plane routing entirely.
+MDDB_OPS_URL = (os.environ.get("MDDB_OPS_URL")
+                or "http://100.123.163.11:11025/v1").rstrip("/")
 
 # CMS/content store: chaba-owned collections (reports, cms pages, kb
 # mirror, ssot docs) live on a dedicated instance so a content flood
-# cannot stall memory recall. Unset -> everything routes to the leader.
-MDDB_CMS_URL = (os.environ.get("MDDB_CMS_URL") or "").rstrip("/")
+# cannot stall memory recall. Same default-plane rule as ops: unset
+# used to fall back to the leader's parked pre-split residue.
+MDDB_CMS_URL = (os.environ.get("MDDB_CMS_URL")
+                or "http://100.102.134.91:11027/v1").rstrip("/")
 
 # Read replica: MDDB_READ_URL points at a read-only follower (e.g. the
 # idc01 replica on :11123). Reads are lag-GATED — the follower's
