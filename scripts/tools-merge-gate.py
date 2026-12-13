@@ -18,8 +18,9 @@ Usage:
   tools-merge-gate.py [--cards-json FILE | --cards-url URL] [--json]
   tools-merge-gate.py --card-id tools-merge-camera   # single-card check
 
-Env: ADA_BOARD_API_URL (default http://127.0.0.1:8787), MDDB_BASE_URL
-(default http://127.0.0.1:11023/v1), ADA_TOOL_SURFACE (SSOT path override).
+Env: ADA_BOARD_API_URL (default http://127.0.0.1:8787), MDDB_OPS_URL
+(default http://100.123.163.11:11025/v1 — ops plane; ada-ha-scenario-reports lives there),
+ADA_TOOL_SURFACE (SSOT path override).
 
 Exit: 0 clean / 1 gate violation (a merge card closed without a passing
 scenario) / 2 could not verify (board or MDDB unreachable — treat as
@@ -174,7 +175,7 @@ def main() -> int:
     ap.add_argument("--card-id", help="check one card's closability")
     ap.add_argument("--repo", default=str(REPO))
     ap.add_argument("--mddb", default=os.environ.get(
-        "MDDB_BASE_URL", "http://127.0.0.1:11023/v1"))
+        "MDDB_OPS_URL", "http://100.123.163.11:11025/v1"))
     ap.add_argument("--json", action="store_true")
     args = ap.parse_args()
 
