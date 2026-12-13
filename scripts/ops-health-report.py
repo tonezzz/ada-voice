@@ -12,10 +12,12 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from backend.report_meta import validate_report_meta  # noqa: E402
-from backend.mddb_client import is_cms_collection  # noqa: E402
+from backend.mddb_planes import is_cms_collection, is_ops_collection  # noqa: E402
 
 MDDB = os.environ.get(
     "MDDB_BASE_URL", "http://idc03.taila0626a.ts.net:11023/v1").rstrip("/")
+MDDB_OPS = os.environ.get(
+    "MDDB_OPS_URL", "http://100.123.163.11:11025/v1").rstrip("/")
 MDDB_CMS = os.environ.get(
     "MDDB_CMS_URL", "http://100.102.134.91:11027/v1").rstrip("/")
 # MEM-1507: health opens before /v1 write routes are live (~84-104s after an
@@ -138,7 +140,9 @@ def wait_for_routes(base):
 
 
 def post(path, payload):
-    base = MDDB_CMS if is_cms_collection(str(payload.get("collection", ""))) else MDDB
+    coll = str(payload.get("collection", ""))
+    base = (MDDB_CMS if is_cms_collection(coll)
+            else MDDB_OPS if is_ops_collection(coll) else MDDB)
     if not wait_for_routes(base):
         raise RuntimeError(f"mddb /v1 routes not ready within {ROUTE_WAIT_S}s "
                            f"at {base}; refusing POST {path}")

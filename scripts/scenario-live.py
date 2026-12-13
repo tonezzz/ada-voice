@@ -228,6 +228,9 @@ from typing import Any
 import websockets
 import yaml
 
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from backend.mddb_planes import plane_base_for  # noqa: E402
+
 # Tool families for @-expansion in calls_any / calls / no_calls_except.
 TOOL_FAMILIES: dict[str, list[str]] = {
     "verify": ["cctv_wall", "vcast_snapshot", "vcast_list",
@@ -1612,8 +1615,10 @@ def run_seed_evictions(spec: dict, mddb_url: str, verbose: bool) -> list[str]:
     import urllib.request
 
     def post(path: str, payload: dict) -> Any:
+        base = plane_base_for(str(payload.get("collection", "")),
+                              default=mddb_url)
         req = urllib.request.Request(
-            f"{mddb_url}{path}",
+            f"{base}{path}",
             data=json.dumps(payload).encode(),
             headers={"content-type": "application/json"},
         )
@@ -1671,8 +1676,10 @@ def run_seed(spec: dict, mddb_url: str, verbose: bool) -> list[str]:
     import urllib.request
 
     def post(path: str, payload: dict) -> Any:
+        base = plane_base_for(str(payload.get("collection", "")),
+                              default=mddb_url)
         req = urllib.request.Request(
-            f"{mddb_url}{path}",
+            f"{base}{path}",
             data=json.dumps(payload).encode(),
             headers={"content-type": "application/json"},
         )
@@ -1706,8 +1713,10 @@ def run_cleanup(spec: dict, mddb_url: str, verbose: bool) -> None:
     import urllib.request
 
     def post(path: str, payload: dict) -> Any:
+        base = plane_base_for(str(payload.get("collection", "")),
+                              default=mddb_url)
         req = urllib.request.Request(
-            f"{mddb_url}{path}",
+            f"{base}{path}",
             data=json.dumps(payload).encode(),
             headers={"content-type": "application/json"},
         )

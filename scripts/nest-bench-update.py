@@ -14,7 +14,9 @@ Auto-update contract identical to the other ada cms updaters:
 ada-cms-automation registry interval gate, managed block, meta.
 
 Env:
-    MDDB_BASE_URL   default http://100.102.134.91:11023/v1
+    MDDB_BASE_URL   memory-plane fallback (default :11023); collections
+                    route per plane via backend.mddb_planes.plane_base_for
+                    (ada-cms-* -> :11027, ada-ha-scenario-reports -> :11025)
     REPO            default = this checkout root
 
 Usage:
@@ -33,6 +35,9 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 REPO = Path(os.environ.get("REPO") or Path(__file__).resolve().parents[1])
+sys.path.insert(0, str(REPO))
+from backend.mddb_planes import plane_base_for  # noqa: E402
+
 TOPOLOGIES = REPO / "tests/bench/topologies.yml"
 MDDB = os.environ.get(
     "MDDB_BASE_URL", "http://100.102.134.91:11023/v1").rstrip("/")
@@ -56,8 +61,9 @@ ROW_RE = re.compile(
 # ---------- MDDB ----------
 
 def _post(path, payload, timeout=60):
+    base = plane_base_for(str(payload.get("collection", "")), default=MDDB)
     req = urllib.request.Request(
-        f"{MDDB}/{path}", data=json.dumps(payload).encode(),
+        f"{base}/{path}", data=json.dumps(payload).encode(),
         headers={"Content-Type": "application/json"})
     return json.load(urllib.request.urlopen(req, timeout=timeout))
 
