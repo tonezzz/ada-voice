@@ -846,9 +846,11 @@ ada_consult: >-
   final: do not rephrase around it). consult_model picks an allowlisted
   alias: consult-flash default, consult-pro/consult-claude for hard
   cases (their rate card must be configured or they refuse — that is
-  intentional, not a retry cue). Until LITELLM_KEY_CONSULT is minted
-  every call refuses 'gateway and dedicated key are not configured' —
-  tell the user the expert line is not live yet; do not retry or
+  intentional, not a retry cue). LITELLM_KEY_CONSULT + the rate card
+  were minted 2026-12-18 (ada-dev.env) — all three tiers route via
+  OpenRouter after the native Gemini legs hit the paid project's
+  monthly cap; a 'gateway and dedicated key are not configured' or
+  cost-cap refusal still means report it plainly, do not retry or
   improvise an answer as if the consult ran.
 
 wiki_read: >-
