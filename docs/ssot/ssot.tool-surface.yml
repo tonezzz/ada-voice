@@ -306,12 +306,20 @@ families:
   # (outcome keeps the memory-write gate seat; check/research stay
   # provider-dispatched background jobs), and ada_enroll_speaker absorbs
   # chaba's guest_register (who='guest').
+  # agent-meta-tools-collapse follow-up (OPS-2054, 2026-12-09): the
+  # self-reference pair folded again — ada_info(action=persona_*|resolve)
+  # now absorbs ada_persona (whose own absorbed ada_set_voice chains
+  # straight to ada_info — alias rows may not chain) and
+  # ada_resolve_action. Canonical sig matches chaba ssot.tools.yml
+  # agent.info: action,knob,value,person,voice,key,resolution.
   meta_voice_persona:
-    merge_card: tools-merge-meta-voice
-    canonical: ada_persona         # ada_set_voice -> action=set|show|list_voice(s)
+    merge_card: ada-voice-implement-agent-info-decl-brid-0fdfe7
+    canonical: ada_info           # persona+resolve -> action=persona_*|resolve
     scenario: tool_merge_meta_voice
     absorbed:
-      - ada_set_voice            # -> set_voice/show_voice/list_voices via shim
+      - ada_persona             # -> action=persona_set|show|reset|list|*_voice
+      - ada_set_voice           # -> action=persona_*_voice via shim
+      - ada_resolve_action      # -> action='resolve' (key=, resolution=)
   meta_voice_ops:
     merge_card: tools-merge-meta-voice
     canonical: ada_ops             # meta/ops -> action=outcome|usage|health|check|research
@@ -422,7 +430,6 @@ coverage_debt:
   - voice_fx
   - percussion
   - ada_device_acl
-  - ada_resolve_action
   - chat_send
   - control_cover
   - devin_followup

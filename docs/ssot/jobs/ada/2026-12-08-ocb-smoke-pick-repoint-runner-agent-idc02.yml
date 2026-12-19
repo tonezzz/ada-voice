@@ -1,0 +1,136 @@
+# SSOT Job: ada-ocb-smoke pick-check repoint + runner-agent redeploy on idc02
+# Card: timer-alert-idc02-ada-ocb-smoke.
+# Dispatch 25691208-170719 on tony-dell, branch
+# dispatch/25691208-170719-investigate-the-failure-of-ada (ada-voice).
+
+
+title: >-
+  ada-ocb-smoke.service failed hourly since 2026-12-07 17:00 — the
+  phase-2 thin adapter (c6bb041, OPS-1890) moved card picking
+  server-side to board-api /board/pick and dropped the private
+  _pick_cards helper the smoke still called. Smoke now exercises the
+  registered ada_card_pick tool; preflight check clears
+  PENDING_NEXT_SELECTIONS first because a populated pick menu
+  correctly gates preflight to menu cards. runner-agent on idc02
+  verified at manifest pin a758bebf.
+
+subtitle: >-
+  scripts/ocb-smoke.py committed as d2d0f4b on the dispatch branch
+  (not pushed; dispatcher merges). idc02 ~/CascadeProjects/ada-voice
+  carries the identical bytes as a hotfix (sha256 a2cb11bd...) until
+  the merge lands and the checkout ff's — same self-clean pattern as
+  the 11-27 fixture fix, the 12-04 live-fixture fix, and the 12-05
+  eval repoint.
+
+planning:
+  goal: |
+    Stop the hourly ada-ocb-smoke.service exit-code failures on idc02
+    and leave ~/.local/bin/runner-agent matching the chaba repo source
+    and the runner-tooling manifest pin.
+  scope: |
+    Delivered:
+      - ada-voice scripts/ocb-smoke.py committed as d2d0f4b on the
+        dispatch branch: the "_pick_cards sweep" check now calls the
+        registered ada_card_pick tool (strategy=sweep, limit=3,
+        days=7) and asserts on doc["picks"]; the ada_preflight check
+        clears bridge.PENDING_NEXT_SELECTIONS before running so the
+        selection menu left by the pick check cannot trip
+        selection_not_in_current_menu on the non-menu fixture card.
+      - idc02 ~/CascadeProjects/ada-voice scripts/ocb-smoke.py
+        overwritten with the committed bytes (sha256 a2cb11bd...) —
+        shows ` M` until the merge lands, then self-cleans.
+      - idc02 ~/.local/bin/runner-agent re-installed via
+        `install -m 0755` from ~/CascadeProjects/chaba
+        scripts/board/runner-agent.py; sha256 a758bebf... ==
+        origin/master file == runner-tooling.manifest.json pin.
+        sync-runner-tools/_self_update had already converged it —
+        the install was a verified no-op byte-wise.
+    Explicitly NOT done:
+      - No push of the dispatch branch (dispatch close-out merges).
+      - No bridge change — ada_mcp.py phase-2 behavior (server-side
+        /board/* doors, selection-token menu) is correct by design;
+        only the smoke's call target was stale.
+      - idc02 ada-voice checkout keeps its pre-existing untracked
+        files (.adobe-stock/, docs/ada-card-runner/, .bak smoke
+        copies) — untouched.
+  success_criteria:
+    - 'ada-ocb-smoke.service manual start exits 0, all 6 checks PASS,
+      benchmark docs written to ada-ha-scenario-reports'
+    - 'next hourly timer tick also exits 0'
+    - '~/.local/bin/runner-agent sha256 == manifest pin == repo source'
+  risks:
+    - 'idc02 ada-voice checkout carries a dirty scripts/ocb-smoke.py
+      until the dispatch branch merges AND someone pulls — same
+      self-clean pattern as prior runs; a checkout reset resurrects
+      the _pick_cards AttributeError.'
+    - 'If a future bridge refactor renames ada_card_pick or changes
+      the picks envelope, the smoke breaks the same way — the check
+      now rides the public tool surface, which is the intended
+      contract.'
+  resources:
+    - 'trigger commit: c6bb041 "phase-2 thin adapter — board views via
+      board-api /board/* doors (#31)" landed on idc02 via pull --ff-only
+      at 2026-12-07 16:38 +07; last green smoke 16:00, first FAIL 17:00.'
+    - 'gate semantics: opencode/ada_mcp.py _selection_gate — non-empty
+      PENDING_NEXT_SELECTIONS rejects non-menu card_reference with
+      selection_not_in_current_menu; menu members require the issued
+      one-time selection_token.'
+  owner: tony
+  estimated_duration: 1 session
+
+processing:
+  status: done
+  started_at: "2026-12-08"
+  steps:
+    - id: 1
+      label: "recon"
+      status: done
+      notes: "journal showed 25 consecutive hourly FAILs since
+        2026-12-07 17:00, all `AttributeError: module ada_mcp_smoke
+        has no attribute _pick_cards` while every other check PASSed.
+        git log pinned c6bb041 (phase-2 thin adapter, OPS-1890):
+        _pick_cards/_sweep_* deleted, picking moved to board-api
+        /board/pick behind the ada_card_pick tool."
+    - id: 2
+      label: "runner-agent redeploy"
+      status: done
+      notes: "sha256 of installed ~/.local/bin/runner-agent already
+        equalled chaba scripts/board/runner-agent.py on BOTH idc02 and
+        tony-dell checkouts AND origin/master blob AND the
+        runner-tooling manifest pin (a758bebf...); re-installed via
+        install -m 0755 anyway — verified no-op."
+    - id: 3
+      label: "ocb-smoke repoint commit"
+      status: done
+      notes: "d2d0f4b on dispatch branch — pick check calls
+        ada_card_pick tool; preflight clears PENDING_NEXT_SELECTIONS
+        (pick tool populates the menu with selection tokens, which
+        correctly gates preflight to menu cards). `--dry-run` all 6
+        PASS locally before commit."
+    - id: 4
+      label: "idc02 deploy + verify"
+      status: done
+      notes: "hot-applied committed bytes to idc02
+        ~/CascadeProjects/ada-voice/scripts/ocb-smoke.py (sha256
+        a2cb11bd... == worktree); `systemctl --user start
+        ada-ocb-smoke.service` -> Result=success, all 6 PASS,
+        benchmark/ocb-smoke-20261208-171017 + ocb-bench rollup
+        (153 calls, 11 tools) written."
+
+invoke:
+  tool:
+    - "journalctl --user -u ada-ocb-smoke.service (on idc02)"
+    - "scripts/ocb-smoke.py --dry-run  (read-only; skips MDDB write)"
+    - "systemctl --user start ada-ocb-smoke.service  (manual oneshot,
+      same as the hourly timer)"
+    - "install -m 0755 ~/CascadeProjects/chaba/scripts/board/runner-agent.py
+      ~/.local/bin/runner-agent"
+    - "sha256sum vs scripts/devin/runner-tooling.manifest.json pin"
+
+verification:
+  - "journalctl --user -u ada-ocb-smoke.service --since '1 hour ago'
+    # next timer tick must show Result=success"
+  - "sha256sum ~/.local/bin/runner-agent
+    # must equal a758bebf02440038f9ccaa6874e0fbaf60fa002d9e78d5b82e581b2af9421cce"
+  - "git -C ~/CascadeProjects/ada-voice status -s scripts/ocb-smoke.py
+    # ' M' until dispatch merge + pull, then clean"

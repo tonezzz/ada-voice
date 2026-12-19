@@ -50,6 +50,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO))
 from backend.report_meta import validate_report_meta  # noqa: E402
+from backend.mddb_planes import plane_base_for  # noqa: E402
 
 CMS_COLLECTION = os.environ.get("ADA_CMS_COLLECTION", "ada-cms-pages")
 PAGE_KEY = "report/tool-usage"
@@ -425,7 +426,7 @@ def main() -> int:
     ap.add_argument("--no-reports", action="store_true",
                     help="skip the transcript pass (journal census only)")
     ap.add_argument("--mddb", default=os.environ.get(
-        "MDDB_BASE_URL", "http://127.0.0.1:11023/v1"))
+        "MDDB_BASE_URL") or plane_base_for(CMS_COLLECTION))
     ap.add_argument("--dry-run", action="store_true",
                     help="print the report; do not publish")
     args = ap.parse_args()

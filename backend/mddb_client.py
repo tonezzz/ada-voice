@@ -12,16 +12,24 @@ import httpx
 
 logger = logging.getLogger("tools")
 
-MDDB_BASE_URL = os.environ.get("MDDB_BASE_URL", "http://127.0.0.1:11023/v1")
-# Ops store: high-volume append-only telemetry lives on a separate
-# no-embedding instance so the leader's vector index stays small.
-# Unset -> everything routes to the leader (single-store behaviour).
-MDDB_OPS_URL = (os.environ.get("MDDB_OPS_URL") or "").rstrip("/")
-
-# CMS/content store: chaba-owned collections (reports, cms pages, kb
-# mirror, ssot docs) live on a dedicated instance so a content flood
-# cannot stall memory recall. Unset -> everything routes to the leader.
-MDDB_CMS_URL = (os.environ.get("MDDB_CMS_URL") or "").rstrip("/")
+# Plane map lives in backend/mddb_planes.py (stdlib-only so standalone
+# scripts can import it without httpx). Re-exported here for existing
+# `from backend.mddb_client import is_*` callers.
+from backend.mddb_planes import (  # noqa: F401
+    CMS_COLLECTION_EXACT,
+    CMS_COLLECTION_PREFIXES,
+    LOGS_COLLECTION_EXACT,
+    LOGS_COLLECTION_PREFIXES,
+    MDDB_BASE_URL,
+    MDDB_CMS_URL,
+    MDDB_LOGS_URL,
+    MDDB_OPS_URL,
+    OPS_COLLECTION_PREFIXES,
+    is_cms_collection,
+    is_logs_collection,
+    is_ops_collection,
+    plane_base_for,
+)
 
 # Read replica: MDDB_READ_URL points at a read-only follower (e.g. the
 # idc01 replica on :11123). Reads are lag-GATED — the follower's
@@ -37,36 +45,6 @@ MDDB_READ_URL = (os.environ.get("MDDB_READ_URL") or "").rstrip("/")
 MDDB_READ_MODE = os.environ.get("MDDB_READ_MODE", "prefer")
 MDDB_READ_MAX_LAG_MS = float(os.environ.get("MDDB_READ_MAX_LAG_MS", "120000"))
 _READ_CHECK_TTL_S = 30.0
-
-# Prefix match — per-instance names (ada-ha-events-tony) route with
-# their family. Keep in sync with docs/kb/mddb-ops-split.md.
-OPS_COLLECTION_PREFIXES = (
-    "host-logs",
-    "ada-ha-events-",
-    "ada-ha-actions-",
-    "ada-ha-snapshots-",
-    "ada-ha-recall-summary-",
-    "ada-ha-scenario-reports",
-    "yomi-digest",
-)
-
-
-def is_ops_collection(name: str) -> bool:
-    return any(name.startswith(p) for p in OPS_COLLECTION_PREFIXES)
-
-
-# Chaba/content plane — prefix families plus a few exact names.
-CMS_COLLECTION_PREFIXES = ("ada-cms-", "chaba-", "kb-")
-CMS_COLLECTION_EXACT = {
-    "documents", "infrastructure-ssot", "devin-kb",
-    "ada-tools", "ada-scenario", "ada-session-audit", "ada-tool-profile",
-}
-
-
-def is_cms_collection(name: str) -> bool:
-    return name in CMS_COLLECTION_EXACT or any(
-        name.startswith(p) for p in CMS_COLLECTION_PREFIXES)
-
 
 class MddbClient:
     """Thin async client for the MDDB v1 HTTP API."""
@@ -90,6 +68,7 @@ class MddbClient:
         # ops routing only on the default leader client
         self._ops_url = (MDDB_OPS_URL if base_url is None else "")
         self._cms_url = (MDDB_CMS_URL if base_url is None else "")
+        self._logs_url = (MDDB_LOGS_URL if base_url is None else "")
         # follower reads only on the default leader client — an explicit
         # base_url pins the client (lab tests, direct follower access)
         self._read_url = (MDDB_READ_URL if base_url is None else "")
@@ -132,6 +111,8 @@ class MddbClient:
         return self._follower_ok
 
     def _url(self, collection: str) -> str:
+        if self._logs_url and is_logs_collection(collection):
+            return self._logs_url
         if self._ops_url and is_ops_collection(collection):
             return self._ops_url
         if self._cms_url and is_cms_collection(collection):
@@ -142,6 +123,8 @@ class MddbClient:
         """Ordered read targets: ops collections keep their store; the
         rest try the follower (when it passes the lag gate) and the
         leader in MDDB_READ_MODE order."""
+        if self._logs_url and is_logs_collection(collection):
+            return [self._logs_url]
         if self._ops_url and is_ops_collection(collection):
             return [self._ops_url]
         if self._cms_url and is_cms_collection(collection):

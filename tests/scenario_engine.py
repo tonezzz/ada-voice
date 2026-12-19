@@ -447,7 +447,21 @@ class FakeBoard:
             else:
                 return None, f"unknown action {do!r}", 400
             card["updated"] = self._stamp()
-            return {"ok": True, "message": f"{do} ok"}, None, 200
+            # Real board-api answers 200 with the outcome in the message:
+            # do=queue success starts "queued — ..." (soft refusals —
+            # "not queued — ...", "parked at attempt cap — ...",
+            # "already queued" — never do), do=move success is
+            # "moved to <col>" ("already in <col>" / "blocked — ..."
+            # merge-guard refusals never do). tools.d/kanban keys its
+            # phantom-comm guards on those prefixes (ADA-1756), so the
+            # fake must speak the real contract, not "{do} ok".
+            if do == "queue":
+                msg = "queued — kanban-dispatch will claim it"
+            elif do == "move":
+                msg = f"moved to {body.get('column') or ''}"
+            else:
+                msg = f"{do} ok"
+            return {"ok": True, "message": msg}, None, 200
         if method == "POST" and path_only == "/wiki/extension":
             action = str(body.get("action") or "list")
             if action == "list":

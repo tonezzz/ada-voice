@@ -1,7 +1,15 @@
-"""Unit tests for opencode/ada_mcp.py find_card natural-language resolution."""
+"""Unit tests for opencode/ada_mcp.py find_card — thin /board/resolve client.
+
+Phase 2 (nesttools-phase2-thin-adapter): card resolution moved server-side
+to board-api GET /board/resolve (scripts/board/board_views.py). The bridge
+keeps only the HTTP call, error mapping, and the _safe_card projection.
+"""
 import importlib.util
+import io
+import json
 import sys
 import types
+import urllib.error
 from pathlib import Path
 
 
@@ -48,105 +56,141 @@ CARDS = [
         "brief": "Kornia evaluator for capture sets",
         "spec": "Start offline/read-only on the hibiscus fixture",
     },
-    {
-        "id": "gaussian-splat-edu-smoke",
-        "ref": "OPS-0866",
-        "title": "T4 Gaussian splat education smoke pack",
-        "brief": "Smallest real Gaussian splat renderer proof",
-        "spec": "Synthetic colored shell orbit on gsplat CUDA",
-    },
 ]
 
 
-def _with_cards(monkeypatch, cards=None):
-    rows = CARDS if cards is None else cards
-    monkeypatch.setattr(ada_mcp, "_compact_cards", lambda: [])
-    monkeypatch.setattr(ada_mcp, "_board_cards", lambda: rows)
-    monkeypatch.setattr(
-        ada_mcp, "_fetch_card_full",
-        lambda card_id: next(
-            (c for c in rows if c.get("id") == card_id), None))
+def _resolve_door(monkeypatch, payload=None, error=None):
+    """Stub _board_get; return the recorded (view, params) calls."""
+    calls = []
+
+    def fake(view, params=None, timeout=20):
+        calls.append((view, params, timeout))
+        if error is not None:
+            raise error
+        return payload if payload is not None else {"card": CARDS[0]}
+
+    monkeypatch.setattr(ada_mcp, "_board_get", fake)
+    return calls
 
 
-def test_find_card_exact_ref_and_id(monkeypatch):
-    _with_cards(monkeypatch)
-    assert ada_mcp.find_card("MED-1032")["id"] == "unified-media-pack-layout"
-    assert ada_mcp.find_card("unified-media-pack-layout")["ref"] == "MED-1032"
+def test_find_card_resolves_via_board_door(monkeypatch):
+    calls = _resolve_door(monkeypatch)
+    card = ada_mcp.find_card("MED-1032")
+    assert card["id"] == "unified-media-pack-layout"
+    assert calls == [("resolve", {"ref": "MED-1032"}, 20)]
 
 
-def test_find_card_title_substring(monkeypatch):
-    _with_cards(monkeypatch)
-    card = ada_mcp.find_card("media pack layout")
-    assert card["ref"] == "MED-1032"
+def test_find_card_empty_reference_raises_value_error(monkeypatch):
+    _resolve_door(monkeypatch)
+    for blank in ("", "   "):
+        try:
+            ada_mcp.find_card(blank)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("expected ValueError for blank reference")
 
 
-def test_find_card_unique_token_match(monkeypatch):
-    _with_cards(monkeypatch)
-    assert ada_mcp.find_card("kornia")["ref"] == "OPS-1055"
-    assert ada_mcp.find_card("gaussian splat smoke")["ref"] == "OPS-0866"
+def _http_error(payload: dict, code: int = 404) -> urllib.error.HTTPError:
+    return urllib.error.HTTPError(
+        url="https://board.test/board/resolve",
+        code=code, msg="err", hdrs=None,
+        fp=io.BytesIO(json.dumps(payload).encode()))
 
 
-def test_find_card_ambiguous_lists_candidates(monkeypatch):
-    _with_cards(monkeypatch)
+def test_find_card_http_error_surfaces_server_detail(monkeypatch):
+    err = _http_error({"error": "ambiguous reference: matched 2 cards"})
+    _resolve_door(monkeypatch, error=err)
     try:
         ada_mcp.find_card("hibiscus")
     except LookupError as exc:
         assert "matched 2 cards" in str(exc)
-        assert "MED-1032" in str(exc)
-        assert "OPS-1055" in str(exc)
     else:
-        raise AssertionError("expected LookupError for ambiguous reference")
+        raise AssertionError("expected LookupError")
 
 
-def test_find_card_no_match(monkeypatch):
-    _with_cards(monkeypatch)
+def test_find_card_http_error_without_detail_falls_back(monkeypatch):
+    _resolve_door(monkeypatch, error=_http_error({}, code=500))
     try:
-        ada_mcp.find_card("nonexistent-thing")
+        ada_mcp.find_card("nope")
     except LookupError as exc:
         assert "no board card matched" in str(exc)
     else:
-        raise AssertionError("expected LookupError for unknown reference")
+        raise AssertionError("expected LookupError")
 
 
-def test_find_card_alias(monkeypatch):
-    cards = [dict(CARDS[0], aliases=["media pack", "nest pack contract"])]
-    _with_cards(monkeypatch, cards)
-    assert ada_mcp.find_card("nest pack contract")["ref"] == "MED-1032"
+def test_find_card_missing_card_raises_lookup(monkeypatch):
+    for payload in ({}, {"card": None}, {"card": "not-a-dict"},
+                    {"card": {"title": "no id"}}):
+        _resolve_door(monkeypatch, payload=payload)
+        try:
+            ada_mcp.find_card("ghost")
+        except LookupError as exc:
+            assert "no board card matched" in str(exc)
+        else:
+            raise AssertionError(f"expected LookupError for {payload!r}")
 
 
-def test_find_card_compact_fast_path(monkeypatch):
-    """Exact id/ref resolves via the compact index without the full snapshot."""
-    compact = [{"id": "card-a", "ref": "TST-0001", "title": "Compact hit"}]
-    monkeypatch.setattr(ada_mcp, "_compact_cards", lambda: compact)
-    monkeypatch.setattr(
-        ada_mcp, "_board_cards",
-        lambda: (_ for _ in ()).throw(AssertionError("should not fetch snapshot")))
-    hydrated = {"id": "card-a", "ref": "TST-0001", "title": "Compact hit",
-                "comms": [{"text": "done"}]}
-    monkeypatch.setattr(ada_mcp, "_fetch_card_full", lambda card_id: hydrated)
-    assert ada_mcp.find_card("TST-0001") == hydrated
+def test_find_card_transport_error_wrapped(monkeypatch):
+    _resolve_door(monkeypatch, error=TimeoutError("board-api down"))
+    try:
+        ada_mcp.find_card("ADA-1")
+    except LookupError as exc:
+        assert "board resolve failed" in str(exc)
+        assert "board-api down" in str(exc)
+    else:
+        raise AssertionError("expected LookupError")
 
 
-def test_context_card_text_tolerates_string_entries():
+def test_safe_card_projects_tail_and_total():
     card = {
-        "brief": "b", "spec": "s",
-        "comms": ["legacy string comm", {"text": "real comm", "at": "t", "from": "f"}],
-        "requests": ["legacy string request", {"ask": "q?", "status": "open"}],
+        "id": "c1", "ref": "ADA-1", "title": "t", "column": "doing",
+        "comms": [{"text": f"m{i}"} for i in range(8)],
     }
-    text = ada_mcp._context_card_text(card)
-    assert "legacy string comm" in text
-    assert "legacy string request" in text
-    assert "q?" in text
+    safe = ada_mcp._safe_card(card)
+    assert safe["comms_total"] == 8
+    assert [c["text"] for c in safe["comms_tail"]] == ["m3", "m4", "m5", "m6", "m7"]
+    # idempotent on door-shaped rows (comms_tail/comms_total already set)
+    again = ada_mcp._safe_card(safe)
+    assert again["comms_total"] == 8
+    assert again["comms_tail"] == safe["comms_tail"]
 
 
-def test_card_actionable_tolerates_string_entries():
-    assert ada_mcp._card_actionable({
-        "column": "backlog", "requests": ["legacy string request"],
-    }) is False
-    assert ada_mcp._card_actionable({
-        "column": "backlog", "requests": [{"status": "answered"}],
-        "action": "queued",
-    }) is True
-    assert ada_mcp._card_actionable({
-        "column": "backlog", "action": {"status": "running"},
-    }) is False
+def test_safe_card_tolerates_string_rows():
+    card = {
+        "id": "c1", "ref": "ADA-1", "title": "t",
+        "action": "manual",                      # string -> {}
+        "requests": ["legacy string request"],   # passthrough
+        "comms": ["plain comm line", {"text": "dict row"}],
+    }
+    safe = ada_mcp._safe_card(card)
+    assert safe["action"] == {}
+    assert safe["requests"] == ["legacy string request"]
+    assert len(safe["comms_tail"]) == 2
+
+
+def test_card_action_state_reads_action_and_claim():
+    assert ada_mcp._card_action_state({}) == ("idle", "")
+    assert ada_mcp._card_action_state(
+        {"action": {"status": "running", "runner": "idc02"}}) == ("running", "idc02")
+    # claim.runner/host is the fallback when action.runner is absent
+    assert ada_mcp._card_action_state(
+        {"action": {"status": "queued"},
+         "claim": {"runner": "mn01"}}) == ("queued", "mn01")
+    assert ada_mcp._card_action_state(
+        {"action": {"status": "queued"},
+         "claim": {"host": "idc03"}}) == ("queued", "idc03")
+
+
+def test_request_open_semantics():
+    assert ada_mcp._request_open("legacy string row") is True
+    assert ada_mcp._request_open({"status": "open"}) is True
+    assert ada_mcp._request_open({"status": "pending"}) is True
+    assert ada_mcp._request_open({"status": "answered"}) is False
+    assert ada_mcp._request_open({"status": "closed"}) is False
+    card = {"requests": [
+        {"id": "r1", "status": "answered"},
+        {"id": "r2", "status": "open"},
+        "stray string row",
+    ]}
+    assert [r.get("id") for r in ada_mcp._open_requests(card)] == ["r2"]

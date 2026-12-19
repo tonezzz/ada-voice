@@ -17,11 +17,15 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent))
 from backend.report_meta import validate_report_meta  # noqa: E402
 
-MDDB = os.environ.get("MDDB_BASE_URL", "http://127.0.0.1:11023/v1")
+# ada-ha-scenario-reports is ops-plane (:11025); the ada-cms-pages
+# write goes to the content plane (:11027) — two bases, same env
+# convention as backend/mddb_client.py (MEM-0545 split).
+MDDB_OPS = os.environ.get("MDDB_OPS_URL", "http://100.123.163.11:11025/v1").rstrip("/")
+MDDB_CMS = os.environ.get("MDDB_CMS_URL", "http://100.102.134.91:11027/v1").rstrip("/")
 
 
-def post(ep, payload):
-    req = urllib.request.Request(f"{MDDB}/{ep}",
+def post(ep, payload, base=MDDB_OPS):
+    req = urllib.request.Request(f"{base}/{ep}",
         data=json.dumps(payload).encode(),
         headers={"Content-Type": "application/json"})
     # MDDB under corpus load can take >30s on a cold search — a bare
@@ -101,7 +105,7 @@ Latest per scenario · pass {counts.get('pass',0)} · flaky {counts.get('flaky',
         print(f"meta warning: {w}", file=sys.stderr)
     payload = {"collection": "ada-cms-pages", "key": "lab-results", "lang": "en",
                "contentMd": body, "meta": meta}
-    print("cms:", post("add", payload).get("key"))
+    print("cms:", post("add", payload, MDDB_CMS).get("key"))
     return 0
 
 

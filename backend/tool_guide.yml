@@ -248,7 +248,8 @@ home_status: >-
 get_rk600_weather: >-
   Explicit current-weather/wind/rain asks only — NOT UPS/battery/power
   (home_status), not forecasts or sensors (home_search kind='sensor'
-  query='weather'), not travel/flood (web_search).
+  query='weather'), not travel/flood (web_search). Narrate wind in knots
+  (kt); wind_kt is pre-converted, do not re-convert the m/s sensor by hand.
 
 home_history: >-
   kind='logbook' friendly entries (entity_id narrows); 'events' recent
@@ -350,14 +351,18 @@ ada_ops: >-
   Absorbs ada_outcome, ada_usage_summary, ada_mddb_health,
   ada_decision_check, ada_deep_research, report_refresh.
 
-ada_persona: >-
-  action=set|show|reset manage the speaker's style prefs (knob=
+ada_info: >-
+  Agent self-reference behind one action= param. persona_set|show|
+  reset|list manage the speaker's style prefs (knob=
   tone/verbosity/formality/language/address_name/emoji/proactiveness +
   value=) — persist to their memory, apply immediately. person= manages
-  ANOTHER member's profile (full access; action='list' shows known HA
-  people). *_voice actions manage the speaking voice (absorbs
-  ada_set_voice): show_voice/list_voices report, set_voice voice=<name>
-  persists + applies after a brief reconnect pause.
+  ANOTHER member's profile (full access; action='persona_list' shows
+  known HA people). persona_*_voice actions manage the speaking voice
+  (absorbs ada_set_voice): persona_show_voice/persona_list_voices
+  report, persona_set_voice voice=<name> persists + applies after a
+  brief reconnect pause. action='resolve' marks a pending suggestion:
+  key= from the pending-suggestions list, resolution=applied|dismissed
+  after the user accepts/declines (absorbs ada_resolve_action).
 
 ada_enroll_speaker: >-
   who='speaker' enrolls the current voice from already-buffered audio —
@@ -490,10 +495,6 @@ cms_edit: >-
   langs, parent, children, run_now) — confirmed writes. Get real slugs
   from cms_read action='list' or reports-index; never guess. Absorbs
   cms_note_update, cms_delete_page, cms_automation.
-
-ada_resolve_action: >-
-  key= from the pending-suggestions list; resolution=applied|dismissed
-  after the user accepts/declines.
 
 devin: >-
   'dispatch' files an armed card on the kanban board — repo=
@@ -845,9 +846,11 @@ ada_consult: >-
   final: do not rephrase around it). consult_model picks an allowlisted
   alias: consult-flash default, consult-pro/consult-claude for hard
   cases (their rate card must be configured or they refuse — that is
-  intentional, not a retry cue). Until LITELLM_KEY_CONSULT is minted
-  every call refuses 'gateway and dedicated key are not configured' —
-  tell the user the expert line is not live yet; do not retry or
+  intentional, not a retry cue). LITELLM_KEY_CONSULT + the rate card
+  were minted 2026-12-18 (ada-dev.env) — all three tiers route via
+  OpenRouter after the native Gemini legs hit the paid project's
+  monthly cap; a 'gateway and dedicated key are not configured' or
+  cost-cap refusal still means report it plainly, do not retry or
   improvise an answer as if the consult ran.
 
 wiki_read: >-

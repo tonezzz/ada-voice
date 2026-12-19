@@ -2,7 +2,7 @@ import os
 import unittest
 from unittest.mock import AsyncMock
 
-from backend.home_assistant import HomeAssistantClient
+from backend.home_assistant import HomeAssistantClient, _wind_kt
 
 
 class FakeResponse:
@@ -185,6 +185,64 @@ class HomeAssistantClientTests(unittest.IsolatedAsyncioTestCase):
         home._rk600_cloud_fallback = AsyncMock(return_value=None)
         with self.assertRaises(TimeoutError):
             await home.rk600_weather()
+
+    def test_wind_kt_converts_known_units(self):
+        # Factor table mirrored from chaba weather-bakeoff.py wind_knots().
+        self.assertEqual(_wind_kt("5", "m/s"), round(5 * 1.94384, 2))
+        self.assertEqual(_wind_kt("10", "km/h"), round(10 / 1.852, 2))
+        self.assertEqual(_wind_kt("7", "kn"), 7.0)
+        self.assertEqual(_wind_kt("7", "kts"), 7.0)
+        self.assertEqual(_wind_kt("7", "knots"), 7.0)
+        self.assertEqual(_wind_kt("10", "mph"), round(10 / 1.150779, 2))
+
+    def test_wind_kt_returns_none_for_bad_input(self):
+        self.assertIsNone(_wind_kt("unavailable", "m/s"))
+        self.assertIsNone(_wind_kt("unknown", "m/s"))
+        self.assertIsNone(_wind_kt("", "m/s"))
+        self.assertIsNone(_wind_kt(None, "m/s"))
+        self.assertIsNone(_wind_kt("5", ""))
+        self.assertIsNone(_wind_kt("5", "beaufort"))
+
+    async def test_rk600_weather_emits_wind_kt_from_m_s_sensor(self):
+        # 2026-11-24 relabel: sensor.rk600_wind_speed carries m/s; the tool
+        # must expose pre-converted knots so the model narrates kt.
+        client = AsyncMock()
+        client.get.return_value = FakeResponse([
+            {"entity_id": "sensor.rk600_wind_speed", "state": "5",
+             "attributes": {"friendly_name": "RK600 Wind",
+                            "unit_of_measurement": "m/s"}},
+            {"entity_id": "sensor.rk600_temperature", "state": "28.4",
+             "attributes": {"friendly_name": "RK600 Temperature",
+                            "unit_of_measurement": "°C"}},
+        ])
+        home = HomeAssistantClient(client=client)
+        out = await home.rk600_weather()
+        self.assertEqual(out["wind_kt"], round(5 * 1.94384, 2))
+
+    async def test_rk600_weather_wind_kt_none_when_sensor_missing(self):
+        client = AsyncMock()
+        client.get.return_value = FakeResponse([
+            {"entity_id": "sensor.rk600_temperature", "state": "28.4",
+             "attributes": {"friendly_name": "RK600 Temperature",
+                            "unit_of_measurement": "°C"}},
+        ])
+        home = HomeAssistantClient(client=client)
+        out = await home.rk600_weather()
+        self.assertIsNone(out["wind_kt"])
+
+    async def test_rk600_weather_wind_kt_none_when_sensor_unavailable(self):
+        client = AsyncMock()
+        client.get.return_value = FakeResponse([
+            {"entity_id": "sensor.rk600_wind_speed", "state": "unavailable",
+             "attributes": {"friendly_name": "RK600 Wind",
+                            "unit_of_measurement": "m/s"}},
+            {"entity_id": "sensor.rk600_temperature", "state": "28.4",
+             "attributes": {"friendly_name": "RK600 Temperature",
+                            "unit_of_measurement": "°C"}},
+        ])
+        home = HomeAssistantClient(client=client)
+        out = await home.rk600_weather()
+        self.assertIsNone(out["wind_kt"])
 
     async def test_snapshot_discovers_plug_family_beyond_configured_list(self):
         # 2026-10-13 ada-kk repro: get_home_state's all_plugs dropped

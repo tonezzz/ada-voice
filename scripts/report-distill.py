@@ -20,9 +20,10 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from backend.report_meta import (  # noqa: E402
     fresh_for_seconds, validate_report_meta)
+from backend.mddb_planes import plane_base_for  # noqa: E402
 
-MDDB = os.environ.get("MDDB_BASE_URL", "http://100.102.134.91:11023/v1")
 COLLECTION = "ada-cms-pages"
+MDDB = os.environ.get("MDDB_BASE_URL") or plane_base_for(COLLECTION)
 SKIP_PREFIXES = ("report-digest", "domains-overview", "reports-index")
 
 

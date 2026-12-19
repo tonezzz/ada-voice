@@ -116,17 +116,28 @@ class OpenRouterTextProvider(RealtimeProvider):
         self.current_speaker_ha_person = getattr(
             tool_runner, "current_speaker_ha_person", None)
         self.speaker_session = None  # pwa_server may attach one; unused w/o audio
+        # Direct-OR fallback (only when no LiteLLM gateway). Keep raw
+        # OR model names here (no LiteLLM alias resolution on openrouter.ai).
+        # Include multiple :free models; they share account-wide daily cap
+        # but fail independently on per-model/rate errors.
         self.models = [m.strip() for m in os.environ.get(
-            "ADA_OR_FALLBACK_MODEL", ",".join(DEFAULT_MODELS)).split(",")
+            "ADA_OR_FALLBACK_MODEL",
+            "or-free-nemotron-nano,or-free-nemotron-35,"
+            "or-free-gemma31b,or-free-nemotron-ultra").split(",")
             if m.strip()]
         self.model = self.models[0] if self.models else DEFAULT_MODELS[0]
         self.api_key = os.environ.get("OPENROUTER_API_KEY", "")
         # Gateway-first OR leg (card or-direct-bypass-leak-audit): when a
         # LiteLLM gateway is configured, degraded text turns route through
         # it (tracked + key-budgeted) instead of billing raw OpenRouter.
+        # Prefer a LiteLLM class alias (router owns fallbacks across
+        # independent $0 pools) over raw OR :free model names: :free aliases
+        # share an account-wide daily cap and fail together (429 storm).
+        # Use allowlisted class aliases (summary/chat) — raw or-free-* and
+        # ad-hoc aliases may be 403'd by virtual-key model allowlists.
         self.gw_models = [m.strip() for m in os.environ.get(
             "ADA_OR_GW_FALLBACK_MODEL",
-            "or-free-nemotron-nano,or-free-gemma31b").split(",")
+            "summary,chat").split(",")
             if m.strip()]
         # Gateway model CLASS, not a raw model name — the lane virtual
         # keys allow alias classes only (403 key_model_access_denied on

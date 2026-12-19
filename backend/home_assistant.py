@@ -53,6 +53,32 @@ EVENT_DOMAIN_PRIORITY = {
 }
 MAX_EVENT_ENTITIES = 100
 
+# Wind-speed -> knots factor table, mirrored from chaba
+# scripts/ada/weather-bakeoff.py wind_knots(). Kraut reports kt wherever
+# possible (Tony 2026-12-08); sensor.rk600_wind_speed has carried m/s
+# since the 2026-11-24 relabel.
+_WIND_KT_FACTORS = {
+    "m/s": 1.94384,
+    "km/h": 1 / 1.852,
+    "kn": 1.0,
+    "kts": 1.0,
+    "knots": 1.0,
+    "mph": 1 / 1.150779,
+}
+
+
+def _wind_kt(state: Any, unit: Any) -> float | None:
+    """Convert a wind-speed sensor reading to knots; None when the value
+    is unavailable/unknown or the unit is unrecognized."""
+    try:
+        value = float(state)
+    except (TypeError, ValueError):
+        return None
+    factor = _WIND_KT_FACTORS.get(str(unit or "").strip().lower())
+    if factor is None:
+        return None
+    return round(value * factor, 2)
+
 G3_POWER_ENTITIES = [
     "sensor.inverters_1_pv_power",
     "sensor.inverters_1_pv_power_1",
@@ -898,6 +924,10 @@ class HomeAssistantClient:
                 "name": attributes.get("friendly_name") or eid,
                 "unit": attributes.get("unit_of_measurement", ""),
             }
+        wind = out["sensors"].get("sensor.rk600_wind_speed")
+        out["wind_kt"] = (
+            _wind_kt(wind["state"], wind["unit"]) if wind else None
+        )
         states_ok = [
             e for e, s in out["sensors"].items()
             if s["state"] not in ("unavailable", "unknown")

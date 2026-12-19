@@ -39,7 +39,11 @@ import time
 import urllib.error
 import urllib.request
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any, Callable
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from backend.mddb_planes import plane_base_for  # noqa: E402
 
 MDDB_BASE_URL = os.environ.get("MDDB_BASE_URL", "http://127.0.0.1:11023/v1")
 CMS_API_URL = os.environ.get("ADA_CMS_API_URL", "http://127.0.0.1:8080")
@@ -122,7 +126,7 @@ def registry_get(mddb: str, slug: str,
     """(http_status, doc, cfg) — status 0 means the store is unreachable,
     which callers must NOT confuse with 'doc absent'."""
     status, doc = post_json(
-        f"{mddb}/get",
+        f"{plane_base_for(AUTOMATION_COLLECTION, default=mddb)}/get",
         {"collection": AUTOMATION_COLLECTION, "key": slug, "lang": "en"})
     if status >= 400 or not isinstance(doc, dict) or not doc.get("key"):
         return status, None, {}
@@ -133,7 +137,7 @@ def registry_save(mddb: str, slug: str, cfg: dict,
                   post_json: PostJson, now: datetime) -> bool:
     """Write-back — same meta shape as tool_runner._cms_automation_save."""
     status, _ = post_json(
-        f"{mddb}/add",
+        f"{plane_base_for(AUTOMATION_COLLECTION, default=mddb)}/add",
         {"collection": AUTOMATION_COLLECTION, "key": slug, "lang": "en",
          "contentMd": json.dumps(cfg, ensure_ascii=False, indent=2),
          "meta": {
@@ -149,7 +153,7 @@ def registry_save(mddb: str, slug: str, cfg: dict,
 
 def page_get(mddb: str, slug: str, post_json: PostJson) -> dict | None:
     status, doc = post_json(
-        f"{mddb}/get",
+        f"{plane_base_for(CMS_COLLECTION, default=mddb)}/get",
         {"collection": CMS_COLLECTION, "key": slug, "lang": "en"})
     if status >= 400 or not isinstance(doc, dict) or not doc.get("key"):
         return None
@@ -235,7 +239,7 @@ def write_ledger(mddb: str, collection: str, slug: str,
             f"page updated {out.get('page_updated')}.\n"
             f"{out.get('detail') or ''}").strip()
     status, _ = post_json(
-        f"{mddb}/add",
+        f"{plane_base_for(collection, default=mddb)}/add",
         {"collection": collection, "key": f"job/{jid}", "lang": "en",
          "contentMd": body, "meta": meta})
     return f"job/{jid}" if 200 <= status < 300 else None
