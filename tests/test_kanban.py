@@ -939,6 +939,18 @@ class LooseIdResolutionTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(out["ok"], out)
         self.assertEqual(out["card"]["id"], "kanban-review-probe-0be154")
 
+    async def test_read_resolves_ref(self):
+        cards = list(self.CARDS) + [
+            {"id": "phone-node-chaba", "ref": "OPS-2605",
+             "title": "phone node", "column": "doing"}]
+        client = FakeClient({"/cards": FakeResp(
+            200, _board(cards))})
+        with patch.object(board.httpx, "AsyncClient", return_value=client):
+            out = await board.run(_runner(), action="read",
+                                  id="OPS-2605")
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["card"]["id"], "phone-node-chaba")
+
     async def test_read_ambiguous_prefix_errors(self):
         client = FakeClient({"/cards": FakeResp(
             200, _board(list(self.CARDS)))})

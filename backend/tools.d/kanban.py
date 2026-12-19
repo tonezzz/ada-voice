@@ -304,9 +304,11 @@ def _resolve_in(cards: list[Any], cid: str) -> dict[str, Any] | None:
     """Card lookup tolerant of the model shortening an id — exact,
     then UNIQUE id-prefix or slugified-title match."""
     for c in cards:
-        if c.get("id") == cid:
+        if c.get("id") == cid or c.get("ref") == cid:
             return c
-    pre = [c for c in cards if str(c.get("id") or "").startswith(cid)]
+    pre = [c for c in cards
+           if str(c.get("id") or "").startswith(cid)
+           or str(c.get("ref") or "").startswith(cid)]
     if len(pre) == 1:
         return pre[0]
     tit = [c for c in cards if _slug(str(c.get("title") or "")) == cid]
