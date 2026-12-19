@@ -1,25 +1,28 @@
 #!/usr/bin/env bash
 # Nightly/weekly student retrain loop — closes the bench→corpus→model
 # cycle. Corpus accumulates live in ~/.local/share/ada/jev-corpus.jsonl
-# on idc01 (written by the advisory probe); this script merges it with
+# on idc03 (written by the advisory probe); this script merges it with
 # the mined corpus, trains on idc02's 4-core box (torch CPU, ~20min),
-# deploys the checkpoint back to idc01, restarts jev-student, and
-# benches the new model. Run from anywhere that can ssh both hosts.
+# deploys the checkpoint to tony-omen (where jev-student serves :8780),
+# restarts the service, and benches the new model. Run from anywhere
+# that can ssh idc03, idc02 and tony-omen. idc01 is retired (OPS-0096).
 #
 #   scripts/jev-retrain.sh           # full loop
-#   scripts/jev-retrain.sh --no-deploy   # train + bench only
+#   scripts/jev-retrain.sh --no-deploy   # train only
 set -euo pipefail
 
-IDC01=idc01
+CORPUS_HOST=idc03
 IDC02=idc02
+SERVE_HOST=tony-omen
+SERVE_URL="${JEV_STUDENT_URL:-http://tony-omen.taila0626a.ts.net:8780}"
 STAMP=$(date +%Y%m%d-%H%M%S)
 WORK=/tmp/jev-retrain-$STAMP
 mkdir -p "$WORK"
 
-echo "[1/5] harvest corpus from $IDC01"
-ssh "$IDC01" 'cat ~/.local/share/ada/jev-corpus.jsonl' > "$WORK/jev-corpus.jsonl" 2>/dev/null || true
-ssh "$IDC01" 'cat ~/.local/share/ada/jev-corpus-mined.jsonl' > "$WORK/jev-corpus-mined.jsonl" 2>/dev/null || true
-ssh "$IDC01" 'cat ~/.local/share/ada/jev-corpus-reviewed.jsonl' > "$WORK/jev-corpus-reviewed.jsonl" 2>/dev/null || true
+echo "[1/5] harvest corpus from $CORPUS_HOST"
+ssh "$CORPUS_HOST" 'cat ~/.local/share/ada/jev-corpus.jsonl' > "$WORK/jev-corpus.jsonl" 2>/dev/null || true
+ssh "$CORPUS_HOST" 'cat ~/.local/share/ada/jev-corpus-mined.jsonl' > "$WORK/jev-corpus-mined.jsonl" 2>/dev/null || true
+ssh "$CORPUS_HOST" 'cat ~/.local/share/ada/jev-corpus-reviewed.jsonl' > "$WORK/jev-corpus-reviewed.jsonl" 2>/dev/null || true
 [ -s "$WORK/jev-corpus-mined.jsonl" ] || echo "" > "$WORK/jev-corpus-mined.jsonl"
 [ -s "$WORK/jev-corpus-reviewed.jsonl" ] || echo "" > "$WORK/jev-corpus-reviewed.jsonl"
 JEVDIR="$(cd "$(dirname "$0")" && pwd)/jev"
@@ -51,10 +54,10 @@ if [ "${1:-}" = "--no-deploy" ]; then
     exit 0
 fi
 
-echo "[4/5] deploy to $IDC01"
-scp -q "$WORK/ckpt.tgz" "$IDC01:/tmp/ckpt-$STAMP.tgz"
-ssh "$IDC01" "cd ~/jev-student && cp -r ckpt ckpt-bak-$STAMP 2>/dev/null; rm -rf ckpt && tar xzf /tmp/ckpt-$STAMP.tgz && systemctl --user restart jev-student && sleep 12 && curl -s http://idc03.taila0626a.ts.net:8778/health"
+echo "[4/5] deploy to $SERVE_HOST"
+scp -q "$WORK/ckpt.tgz" "$SERVE_HOST:/tmp/ckpt-$STAMP.tgz"
+ssh "$SERVE_HOST" "cd ~/jev-student && cp -r ckpt ckpt-bak-$STAMP 2>/dev/null; ls -dt ckpt-bak-* 2>/dev/null | tail -n +3 | xargs -r rm -rf; rm -rf ckpt && tar xzf /tmp/ckpt-$STAMP.tgz && systemctl --user restart jev-student && sleep 12 && curl -s $SERVE_URL/health"
 
 echo "[5/5] bench the new model"
-ssh "$IDC01" 'cd ~/CascadeProjects/ada-voice && timeout 300 .venv/bin/python tests/bench/jev-bench.py http://idc03.taila0626a.ts.net:8778 --mddb http://idc03.taila0626a.ts.net:11023/v1 --report-cms 2>&1 | tail -18'
+ssh "$SERVE_HOST" "cd ~/CascadeProjects/ada-voice && timeout 300 .venv/bin/python tests/bench/jev-bench.py $SERVE_URL --mddb http://idc03.taila0626a.ts.net:11023/v1 --report-cms 2>&1 | tail -18"
 echo "done — $WORK"
