@@ -5,6 +5,7 @@ from __future__ import annotations
 import concurrent.futures
 import functools
 import hashlib
+import http.client
 import json
 import os
 import re
@@ -149,24 +150,50 @@ def _post_json(path: str, payload: dict[str, Any], timeout: float = 3) -> Any:
         return json.load(response)
 
 
-def _mddb_post(path: str, payload: dict[str, Any], timeout: float = 5) -> Any:
-    req = urllib.request.Request(
-        f"{MDDB_CMS}/{path}",
-        data=json.dumps(payload).encode(),
-        headers={"Content-Type": "application/json"},
+# Transient-wedge resilience: mddb-cms goes through connection-refused
+# episodes (see chaba card mddb-cms-wedge-alert) that used to fail every
+# SSOT-backed ocb-eval case in one shot. Retry transport-level failures
+# with a short backoff; HTTP errors and payload decode failures still
+# surface immediately. All _mddb_post call sites are reads (get/search/
+# fts/vector-search), so a blind retry cannot double-apply a mutation.
+_MDDB_MAX_ATTEMPTS = 3
+_MDDB_RETRY_BACKOFF_S = (2.0, 5.0)
+
+
+def _mddb_transient(exc: BaseException) -> bool:
+    """True for transport-level failures worth retrying (refused/reset/timeout)."""
+    return isinstance(
+        exc,
+        (urllib.error.URLError, TimeoutError, ConnectionError,
+         http.client.HTTPException),
     )
-    with urllib.request.urlopen(req, timeout=timeout) as response:
-        return json.load(response)
+
+
+def _post_with_retry(url: str, payload: dict[str, Any], timeout: float) -> Any:
+    body = json.dumps(payload).encode()
+    for attempt in range(_MDDB_MAX_ATTEMPTS):
+        req = urllib.request.Request(
+            url, data=body, headers={"Content-Type": "application/json"})
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as response:
+                return json.load(response)
+        except urllib.error.HTTPError:
+            raise
+        except Exception as exc:
+            if (not _mddb_transient(exc)
+                    or attempt + 1 >= _MDDB_MAX_ATTEMPTS):
+                raise
+            time.sleep(_MDDB_RETRY_BACKOFF_S[
+                min(attempt, len(_MDDB_RETRY_BACKOFF_S) - 1)])
+    raise AssertionError("unreachable")
+
+
+def _mddb_post(path: str, payload: dict[str, Any], timeout: float = 5) -> Any:
+    return _post_with_retry(f"{MDDB_CMS}/{path}", payload, timeout)
 
 
 def _memory_mddb_post(path: str, payload: dict[str, Any], timeout: float = 5) -> Any:
-    req = urllib.request.Request(
-        f"{MDDB_MEMORY}/{path}",
-        data=json.dumps(payload).encode(),
-        headers={"Content-Type": "application/json"},
-    )
-    with urllib.request.urlopen(req, timeout=timeout) as response:
-        return json.load(response)
+    return _post_with_retry(f"{MDDB_MEMORY}/{path}", payload, timeout)
 
 
 _SNAPSHOT_TTL = 20.0
