@@ -71,6 +71,38 @@ gate, see `ada-member-invite.md`) and is not needed here. If this phone
 has never unlocked the PWA before, someone must type the owner API key
 once on-device; there is no silent auth path (by design).
 
+## On-device verification (2026-12-20, second pass) — COMPLETE
+
+Full consumer-side verify done remotely over adb on chaba-phone
+(unlocked window ~22:30 ICT):
+
+- Chrome ⋮ (`menu_button`, top-right ~672,120) → scroll menu once →
+  **"Install and create shortcut"** (`universal_install`) → bottom
+  sheet **"Install"** (`option_install`, NOT "Create shortcut" — that
+  one opens in a Chrome tab) → confirm dialog **"Install app /
+  Chaba AI"** → Install.
+- WebAPK minted: `org.chromium.webapk.a346b1851adbe6ac9_v2`
+  (installer `com.android.chrome`, firstInstall 22:30:25) — a SECOND
+  webapk package; `ad2fff2ecfdce7d3b_v2` remains Chaba Kanban.
+- **"Chaba AI" icon on the UniHomeLauncher home screen** — pixel-check
+  of a screencap shows the cyan Ada face on black (≈17× the cyan
+  pixels of a neighbor icon).
+- Icon launch verified via monkey → `WebappActivity` task
+  `label="Chaba AI"`, `webapp://webapk-org.chromium.webapk.a346b…`
+  intent, landscape standalone (no browser chrome).
+- CDP on-device (`adb forward tcp:9333
+  localabstract:chrome_devtools_remote`, Chrome 159): the webapk's
+  target reports `display-mode: standalone` = **true**, title "Chaba
+  AI", and `#unlock-overlay` is `display:none` — the profile's stored
+  key carries over, **zero manual taps remained**.
+
+Gotchas for re-driving this remotely: the phone re-locks (face/PIN)
+within minutes of screen-off — `wm dismiss-keyguard` cannot bypass it;
+raise a board request early. While the Devin/Telegram apps hold
+foreground, `am start` VIEW intents may not surface Chrome — send
+KEYCODE_HOME first, then the VIEW intent. uiautomator sees Chrome's
+native menus fine (web DOM invisible — use CDP for page-side checks).
+
 ## Caveats
 
 - **WebAPK icon is baked at install time.** The phone already has one
