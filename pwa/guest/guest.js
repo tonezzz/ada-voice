@@ -28,7 +28,7 @@ let assistantEntry = null;
 let guestName = localStorage.getItem(NAME_KEY) || "";
 
 function basePath() {
-  return location.pathname.replace(/\/guest\/?$/, "") || "/";
+  return location.pathname.replace(/\/guest\/?$/, "") || "";
 }
 
 function getApiKey() {

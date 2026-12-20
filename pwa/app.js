@@ -520,7 +520,7 @@ function systemLabel() {
   const path = appBasePath();
   if (path.includes("ada-michael")) return "michael-ha";
   if (path.includes("ada-tony")) return "tony-ha";
-  return path;
+  return path || "/";
 }
 
 function getDeviceId() {
@@ -541,7 +541,7 @@ let authRequired = false;
 let authed = true;
 
 function appBasePath() {
-  return location.pathname.replace(/\/[^\/]*$/, "") || "/";
+  return location.pathname.replace(/\/[^\/]*$/, "") || "";
 }
 
 function getApiKey() {
