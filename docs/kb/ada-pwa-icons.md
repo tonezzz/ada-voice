@@ -38,24 +38,38 @@ Regenerate with `python3 scripts/pwa-icon-gen.py` (needs headless Chrome).
 ## Install on chaba-phone (Android / MagicOS)
 
 Android launchers cannot install fully silently — the user must confirm.
-Fastest path once the deploy is live:
+Verified on-device 2026-12-20 (HONOR NAA-LX2, Chrome 158-ish, via adb +
+`uiautomator`): the ⋮ menu shows **"Install and create shortcut"** for
+this PWA (it sits below the fold — scroll the menu once). Fastest path
+once the deploy is live:
 
 1. On the phone, open `https://idc03.taila0626a.ts.net/apps/ha/ada-tony/`
    in **Chrome** (`com.android.chrome`). Honor Browser also works but
    Chrome produces a proper WebAPK with the manifest icon.
-2. Chrome menu (⋮) → **Install app** / **Add to Home screen** → confirm.
-   The icon is the cyan Ada face; the app name is `ADA-HA(Tony)` (or
-   `ADA-HA-Michael`/`ADA-PWA_NAME` per instance env).
+2. Chrome menu (⋮, top-right) → scroll to **"Install and create shortcut"**
+   → confirm the install dialog. The icon is the cyan Ada face; the app
+   name comes from the manifest (`short_name`/`name`, e.g. `Chaba AI`).
 3. First launch may show the unlock overlay — enter the Ada API key (or
-   it inherits an existing pairing via the phoneapp flow).
+   it inherits an existing pairing via the phoneapp flow / a prior
+   unlock on the same Chrome profile — WebAPK shares the profile's
+   localStorage for the origin).
 
 Over adb (device `100.92.65.6:5555` via tony-dell) the URL can be opened
-remotely; the install tap still needs a finger:
+and even the menu item tapped remotely (`input tap` + `uiautomator dump`
+for coordinates — see dispatch 25691220-214311 for the working sequence);
+but a secure lockscreen (face/PIN) blocks all of it, and the final
+install confirm still needs the phone awake and unlocked:
 
 ```
-adb -s 100.92.65.6:5555 shell am start -a android.intent.action.VIEW \
-  -d "https://idc03.taila0626a.ts.net/apps/ha/ada-tony/" com.android.chrome
+adb -s 100.92.65.6:5555 shell am start -n com.android.chrome/com.google.android.apps.chrome.Main \
+  -a android.intent.action.VIEW -d "https://idc03.taila0626a.ts.net/apps/ha/ada-tony/"
 ```
+
+Pairing note: `/apps/ha/ada-tony/` is the **owner** instance — the
+`/i/<token>` invite flow is for *members* (pending keys + approval
+gate, see `ada-member-invite.md`) and is not needed here. If this phone
+has never unlocked the PWA before, someone must type the owner API key
+once on-device; there is no silent auth path (by design).
 
 ## Caveats
 
