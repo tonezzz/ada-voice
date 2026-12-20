@@ -737,6 +737,24 @@ async def redeem(token: str, request: Request):
 
 _INVITE_PAGE = ROOT / "pwa" / "invite" / "index.html"
 
+# PWA install icons — the Ada face mark rendered by scripts/pwa-icon-gen.py
+# into pwa/icons/ (served via the "/" StaticFiles mount). Sources are kept
+# relative so they resolve under any reverse-proxy mount prefix
+# (e.g. /apps/ha/ada-tony). The invite manifest lives two path segments
+# deeper (/i/<tok>/manifest.json), so its icon srcs carry "../../".
+_PWA_ICON_ENTRIES = (
+    ("icons/icon-192.png", "192x192", "any"),
+    ("icons/icon-512.png", "512x512", "any"),
+    ("icons/icon-maskable-192.png", "192x192", "maskable"),
+    ("icons/icon-maskable-512.png", "512x512", "maskable"),
+)
+
+
+def _pwa_icons(src_prefix: str = "") -> list[dict]:
+    return [{"src": f"{src_prefix}{name}", "sizes": sizes,
+             "type": "image/png", "purpose": purpose}
+            for name, sizes, purpose in _PWA_ICON_ENTRIES]
+
 
 def _invite_lookup(token: str) -> tuple[str, dict]:
     name = auth.invite_for_token(token)
@@ -759,7 +777,7 @@ async def invite_manifest(token: str) -> dict:
         "background_color": "#000000",
         "theme_color": "#000000",
         "orientation": "portrait",
-        "icons": [],
+        "icons": _pwa_icons("../../"),
     }
 
 
@@ -3391,7 +3409,7 @@ async def pwa_manifest() -> dict:
         "background_color": "#000000",
         "theme_color": "#000000",
         "orientation": "landscape",
-        "icons": [],
+        "icons": _pwa_icons(),
     }
 
 

@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
+  <defs>
+    <radialGradient id="bg" cx="50%" cy="42%" r="75%">
+      <stop offset="0%" stop-color="#0a1a24"/>
+      <stop offset="55%" stop-color="#04141c"/>
+      <stop offset="100%" stop-color="#000000"/>
+    </radialGradient>
+    <filter id="glow" x="-60%" y="-60%" width="220%" height="220%">
+      <feGaussianBlur stdDeviation="20.0" result="b"/>
+      <feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+    <linearGradient id="faceg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#5ff2ff"/>
+      <stop offset="100%" stop-color="#17dfff"/>
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" fill="url(#bg)"/>
+  <g transform="translate(9.09 51.01) scale(0.31494 0.36218)" filter="url(#glow)">
+    <path d="M690 742 C758 776 842 776 910 742 C858 805 742 805 690 742Z" fill="#10dfff" opacity="0.30"/>
+    <path d="M215 377 Q237 390 258 376 C356 333 505 327 596 360 C642 377 666 454 675 560 C554 593 408 600 311 558 C263 537 238 477 247 396Z" fill="url(#faceg)" stroke="#087ef2" stroke-width="16.0" stroke-linejoin="round"/>
+    <path d="M1385 377 Q1363 390 1342 376 C1244 333 1095 327 1004 360 C958 377 934 454 925 560 C1046 593 1192 600 1289 558 C1337 537 1362 477 1353 396Z" fill="url(#faceg)" stroke="#087ef2" stroke-width="16.0" stroke-linejoin="round"/>
+    <path d="M690 742 C758 776 842 776 910 742 C858 805 742 805 690 742Z" fill="url(#faceg)" stroke="#087ef2" stroke-width="16.0" stroke-linejoin="round"/>
+  </g>
+</svg>
