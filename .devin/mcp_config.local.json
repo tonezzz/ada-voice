@@ -1,0 +1,20 @@
+{
+  "mcpServers": {
+    "mcp-debug": {
+      "command": "/usr/bin/python3",
+      "args": [
+        "/home/tony/.config/devin/mcp-scripts/mcp-allowlist.py",
+        "--allowfile",
+        "/home/tony/.config/devin/mcp-scripts/allowlist.mcp-debug-readonly.json"
+      ]
+    },
+    "playlive": {
+      "command": "/usr/bin/python3",
+      "args": [
+        "/home/tony/.config/devin/mcp-scripts/mcp-allowlist.py",
+        "--allowfile",
+        "/home/tony/.config/devin/mcp-scripts/allowlist.playlive-unattended.json"
+      ]
+    }
+  }
+}
