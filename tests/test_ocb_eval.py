@@ -131,3 +131,72 @@ def test_run_case_tools_offline(monkeypatch, tmp_path):
     rec2 = eval_mod._run_case_tools(bad, FakeBridge())
     assert rec2["ok"] is False
     assert any("done-column" in f for f in rec2["fails"])
+
+
+def _bridge_with_result(payload: str):
+    class _Tool:
+        def __init__(self, fn):
+            self.fn = fn
+
+    class _Mgr:
+        _tools = {"ada_ssot_get": _Tool(lambda **kw: payload)}
+
+    class _MCP:
+        _tool_manager = _Mgr()
+
+    class FakeBridge:
+        mcp = _MCP()
+
+    return FakeBridge()
+
+
+def _infra_case():
+    return {
+        "id": "wedge", "prompt": "p",
+        "tools": [{"tool": "ada_ssot_get",
+                   "args": {"collection": "infrastructure-ssot",
+                            "key": "host-roles"}}],
+        "expect": {"answer_contains": ["never"],
+                   "tools_used": ["ada_ssot_get"]},
+    }
+
+
+def test_infra_ok_false_degrades_not_fails():
+    """ok:false with a connection/timeout error => DEGRADED, never FAIL."""
+    eval_mod = _load_module(EVAL, "ocb_eval_infra")
+    payload = ('{"ok": false, "operation": "ssot-get", "error": '
+               '"<urlopen error [Errno 111] Connection refused>"}')
+    rec = eval_mod._run_case_tools(_infra_case(), _bridge_with_result(payload))
+    assert rec["degraded"] and "infra" in rec["degraded"]
+    # degraded records pass the run-level gate regardless of fails
+    assert all(r["ok"] or r.get("degraded") for r in [rec])
+
+
+def test_non_infra_ok_false_still_fails():
+    """ok:false for a real error (bad collection, missing key) stays FAIL."""
+    eval_mod = _load_module(EVAL, "ocb_eval_noninfra")
+    payload = ('{"ok": false, "operation": "ssot-get", '
+               '"error": "collection not allowlisted: bogus"}')
+    rec = eval_mod._run_case_tools(_infra_case(), _bridge_with_result(payload))
+    assert rec["degraded"] is None
+    assert rec["ok"] is False
+    assert any("ok=false" in f for f in rec["fails"])
+
+
+def test_infra_error_detector():
+    eval_mod = _load_module(EVAL, "ocb_eval_detector")
+    assert eval_mod._infra_error(
+        {"ok": False, "error": "<urlopen error timed out>"})
+    assert eval_mod._infra_error(
+        {"ok": False, "error": "[Errno 111] Connection refused"})
+    assert eval_mod._infra_error({"ok": False, "error": "boom"}) is None
+    assert eval_mod._infra_error({"ok": True, "error": "refused"}) is None
+    assert eval_mod._infra_error({}) is None
+    # graceful-degradation shape: ok:true, infra string nested in errors[]
+    nested = {"ok": True, "memory": {"errors": [
+        "chaba-lessons:<urlopen error [Errno 111] Connection refused>"]}}
+    assert eval_mod._infra_error(nested)
+    # content mentioning timeouts is NOT an infra error
+    benign = {"ok": True, "content": "the tool timed out yesterday",
+              "errors": []}
+    assert eval_mod._infra_error(benign) is None

@@ -1,0 +1,70 @@
+# SSOT Job: ocb-eval resilience to transient mddb-cms wedges
+# Card: ada-ocb-eval-flake-ssot-cases-fail-while-b7b456 (chaba kanban).
+# Dispatch 20261219-131111 on con01, branch
+# dispatch/20261219-131111-repo-ada-voice-idc02-cascadepr (ada-voice).
+
+
+title: >-
+  ada-ocb-eval flake: SSOT-backed cases FAILed the whole run whenever
+  mddb-cms (:11027 on idc03) wedged — connection-refused episodes are
+  now absorbed by (a) short-backoff retry inside the bridge's MDDB
+  POST helper and (b) a degraded-not-failed verdict for infra-flavored
+  tool results. Verified live: simulated refusal => 7 PASS + 3
+  DEGRADED / 0 FAIL (exit 0); healthy run => 10/10.
+
+subtitle: >-
+  Option (c) from the card spec — both layers. Root cause of the wedge
+  itself is tracked on chaba card mddb-cms-wedge-alert (auto-restarts
+  2026-12-18 08:38/10:35); this change makes the eval tolerate the
+  episodes instead of paging on them.
+
+planning:
+  goal: |
+    A transient mddb-cms wedge must never fail the whole ocb-eval run.
+    Done-when: simulated :11027 refusal yields PASS or DEGRADED, never
+    FAIL; healthy run still scores 10/10.
+  scope: |
+    Delivered:
+      - opencode/ada_mcp.py: _mddb_post and _memory_mddb_post now go
+        through _post_with_retry — 3 attempts, 2s/5s backoff, retrying
+        only transport-level failures (URLError/TimeoutError/
+        ConnectionError/http.client.HTTPException). HTTPError and
+        non-transient errors raise immediately. All call sites are
+        reads (get/search/fts/vector-search), so retry cannot
+        double-apply a mutation. Constants _MDDB_MAX_ATTEMPTS /
+        _MDDB_RETRY_BACKOFF_S are module-level for tests.
+      - scripts/ocb-eval.py: _infra_error() detects infra/transport
+        failures in tool results — both hard failures (ok:false +
+        error) and graceful degradation (ok:true with per-source
+        entries under error/errors keys, incl. nested shapes like
+        memory.errors and "<src>:deadline" budget markers). Matching
+        cases are marked degraded (excluded from score, exit stays 0)
+        instead of FAIL. Live mode also degrades on infra-patterned
+        non-zero exits, matching the existing quota contract.
+      - tests/test_ocb_eval.py: +3 tests (infra ok:false degrades,
+        non-infra ok:false still fails, detector incl. nested errors
+        and content false-positive guard).
+      - tests/test_opencode_ada_mcp_mddb_retry.py: new — retry
+        succeeds-after-failures, gives up at max attempts, never
+        retries HTTPError or non-transient errors, memory endpoint
+        shares the path.
+    Explicitly NOT done:
+      - No change to mddb-cms itself (root cause is chaba
+        mddb-cms-wedge-alert's job).
+      - Board-api (_get_json/_post_json) retries — different failure
+        domain, out of card scope.
+      - No deploy; dispatch branch only, close-out merges.
+  verification: |
+    - python3 -m pytest tests/test_ocb_eval.py
+      tests/test_opencode_ada_mcp_mddb_retry.py -x -q => 14 passed;
+      opencode_ada_mcp_* suite => 90 passed.
+    - Healthy: python3 scripts/ocb-eval.py --dry-run (live board-api +
+      MDDB from con01) => score 10/10, wall 15.4s.
+    - Simulated wedge: ADA_MDDB_CMS_URL=http://127.0.0.1:9/v1
+      python3 scripts/ocb-eval.py --dry-run => 7 PASS + 3 DEGRADED
+      (ssot-host-spec, ssot-deploy-flow, memory-search-lessons),
+      0 FAIL, exit 0.
+  rollback: |
+    Revert the dispatch merge; no state, schema, or config touched.
+    _MDDB_MAX_ATTEMPTS/_MDDB_RETRY_BACKOFF_S could also be tuned to 1
+    attempt to disable retry without a revert.

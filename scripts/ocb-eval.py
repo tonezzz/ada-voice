@@ -26,6 +26,7 @@ import datetime
 import importlib.util
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -44,6 +45,68 @@ CASES = REPO / "tests" / "eval_ocb" / "cases.yml"
 COLLECTION = "ada-ha-scenario-reports"
 DEFAULT_MDDB = "http://100.123.163.11:11025/v1"
 DEFAULT_MAX_ELAPSED_S = 30.0
+
+# Infra/transport failures (mddb-cms wedge, refused connections, timeouts)
+# degrade a case instead of failing it — same contract live mode already
+# uses for provider quota. Matches the error strings tool wrappers emit
+# from urlopen/urllib exceptions ("<urlopen error [Errno 111] ...>").
+_INFRA_ERROR_RE = re.compile(
+    r"connection refused|connection reset|connection aborted|timed?\s?out|"
+    r"urlopen error|network is unreachable|name or service not known|"
+    r"temporary failure in name resolution|errno 111|errno 110|errno 113|"
+    r"errno 104|errno 101|econnrefused|econnreset|enotfound|"
+    # per-source budget markers tools emit when a leg can't finish in
+    # time — under a wedge the mddb retries eat the source deadline
+    r":deadline\b|deadline exceeded",
+    re.IGNORECASE,
+)
+
+
+def _error_field_strings(node, depth: int = 0):
+    """All strings beneath an 'error'/'errors' value (str/dict/list)."""
+    if depth > 5:
+        return
+    if isinstance(node, str):
+        yield node
+    elif isinstance(node, dict):
+        for value in node.values():
+            yield from _error_field_strings(value, depth + 1)
+    elif isinstance(node, list):
+        for item in node:
+            yield from _error_field_strings(item, depth + 1)
+
+
+def _infra_strings(node, depth: int = 0):
+    """Strings sitting under 'error'/'errors' keys anywhere in the doc."""
+    if depth > 5:
+        return
+    if isinstance(node, dict):
+        for key, value in node.items():
+            if key in ("error", "errors"):
+                yield from _error_field_strings(value, depth + 1)
+            elif isinstance(value, (dict, list)):
+                yield from _infra_strings(value, depth + 1)
+    elif isinstance(node, list):
+        for item in node:
+            yield from _infra_strings(item, depth + 1)
+
+
+def _infra_error(doc: dict) -> str | None:
+    """Reason string when a tool result carries an infra/transport failure.
+
+    Covers both hard failures (ok:false + error) and graceful degradation
+    (ok:true with per-source entries in errors[], e.g. ada_context_pack /
+    ada_memory_search collecting mddb exceptions instead of raising).
+    """
+    if not isinstance(doc, dict):
+        return None
+    if doc.get("ok") is False:
+        error = str(doc.get("error") or "")
+        return error[:200] if _INFRA_ERROR_RE.search(error) else None
+    for text in _infra_strings(doc):
+        if _INFRA_ERROR_RE.search(text):
+            return text[:200]
+    return None
 
 
 def _install_fastmcp_stub() -> None:
@@ -218,6 +281,11 @@ def _run_case_tools(case: dict, bridge, replay_rows=None) -> dict:
             doc = _result_doc(raw)
             if doc:
                 docs.append(doc)
+                infra = _infra_error(doc)
+                if infra and degraded is None:
+                    degraded = f"infra: {infra}"
+                    outputs.append(f"__DEGRADED__ {degraded}")
+                    break
         except Exception as exc:
             degraded = f"{type(exc).__name__}: {exc}"
             outputs.append(f"__ERROR__ {degraded}")
@@ -265,6 +333,13 @@ def _run_case_live(case: dict) -> dict:
         return {"id": case["id"], "ok": False,
                 "degraded": "provider quota/rate-limit", "elapsed_s": round(elapsed, 3),
                 "tools_used": [], "fails": [], "answer_excerpt": out[:400]}
+    if proc.returncode != 0:
+        infra = _INFRA_ERROR_RE.search(out)
+        if infra:
+            return {"id": case["id"], "ok": False,
+                    "degraded": f"infra: {infra.group(0)}",
+                    "elapsed_s": round(elapsed, 3),
+                    "tools_used": [], "fails": [], "answer_excerpt": out[:400]}
     expect = case.get("expect") or {}
     fails = _expect_failures(expect, out, [], [])
     return {"id": case["id"], "ok": not fails, "degraded": None,
@@ -306,7 +381,7 @@ def _markdown(results, mode, bridge_path, wall):
     ]
     for r in results:
         status = "DEGRADED" if r.get("degraded") else ("PASS" if r["ok"] else "FAIL")
-        detail = "; ".join(r["fails"])[:120] or r.get("degraded", "")
+        detail = (r.get("degraded") or "; ".join(r["fails"]))[:120]
         lines.append(f"| {r['id']} | {status} | {r['elapsed_s']} | {detail} |")
     return "\n".join(lines)
 
