@@ -623,6 +623,55 @@ def _schedule_bge_shadow(
         )
 
 
+def _rerank_refined_hits(
+    mddb: MddbClient,
+    banks: list[MemoryBank],
+    q: str,
+    *,
+    person_entity: str | None,
+    instance: str,
+    limit: int,
+) -> dict[str, Any] | None:
+    """Serve a fresh async-refined ranking for this exact query+bank-set
+    key (card prod-rerank-async-wire — cached-result swap). Returns the
+    stored hits or None; callers fall through to the dense path."""
+    try:
+        from backend import rerank_refine
+        entry = rerank_refine.lookup(
+            q, [b.name for b in banks], person_entity, instance, limit)
+    except Exception:
+        return None
+    if entry is None:
+        return None
+    for collection, doc in entry.get("used") or []:
+        record_use_bg(mddb, collection, [doc])
+    return entry
+
+
+def _schedule_rerank_refine(
+    mddb: MddbClient,
+    banks: list[MemoryBank],
+    q: str,
+    *,
+    limit: int,
+    include_inactive: bool,
+    person_entity: str | None,
+    instance: str,
+) -> None:
+    """Queue the background deep rerank — never blocks or breaks recall."""
+    try:
+        from backend import rerank_refine
+        rerank_refine.schedule(
+            mddb, banks, q, limit=limit,
+            include_inactive=include_inactive,
+            person_entity=person_entity, instance=instance)
+    except Exception as exc:
+        logger.info(
+            "rerank_refine schedule status=error error_type=%s",
+            type(exc).__name__,
+        )
+
+
 async def memory_search(
     mddb: MddbClient,
     registry: MemoryBankRegistry,
@@ -674,6 +723,19 @@ async def memory_search(
             banks = [b for b in banks if b.name in resolved]
             for b in banks:
                 _check_bank_allowed(registry, b.name, person_entity)
+        if q and q != "*" and not include_inactive:
+            refined = _rerank_refined_hits(
+                mddb, banks, q, person_entity=person_entity,
+                instance=registry.instance, limit=limit)
+            if refined is not None:
+                return {
+                    "bank": "all" if fanout_all else bank_spec,
+                    "count": len(refined["hits"]),
+                    "hits": refined["hits"],
+                    "degraded": False,
+                    "reranked": True,
+                    "refined_age_s": refined.get("age_s"),
+                }
         try:
             results = await asyncio.gather(
                 *(
@@ -725,6 +787,10 @@ async def memory_search(
             _schedule_bge_shadow(
                 q, banks, hits, instance=registry.instance,
                 degraded=degraded)
+            _schedule_rerank_refine(
+                mddb, banks, q, limit=limit,
+                include_inactive=include_inactive,
+                person_entity=person_entity, instance=registry.instance)
         return {
             "bank": "all" if fanout_all else bank_spec,
             "count": len(hits),
@@ -737,6 +803,19 @@ async def memory_search(
         bank = registry.personal_bank_name(person_entity)
     b = registry.bank(str(bank))
     _check_bank_allowed(registry, b.name, person_entity)
+    if q and q != "*" and not include_inactive:
+        refined = _rerank_refined_hits(
+            mddb, [b], q, person_entity=person_entity,
+            instance=registry.instance, limit=limit)
+        if refined is not None:
+            return {
+                "bank": b.name,
+                "count": len(refined["hits"]),
+                "hits": refined["hits"],
+                "degraded": False,
+                "reranked": True,
+                "refined_age_s": refined.get("age_s"),
+            }
     try:
         docs, degraded, elapsed = await _timed_bank_docs(
             mddb, b, q, limit, include_inactive)
@@ -765,6 +844,10 @@ async def memory_search(
     if q and q != "*" and not include_inactive:
         _schedule_bge_shadow(
             q, [b], hits, instance=registry.instance, degraded=degraded)
+        _schedule_rerank_refine(
+            mddb, [b], q, limit=limit,
+            include_inactive=include_inactive,
+            person_entity=person_entity, instance=registry.instance)
     return {
         "bank": b.name,
         "count": len(hits),
