@@ -77,7 +77,9 @@
     answer_contains: ["pack_markdown", "ADA-1837"]
     answer_contains_any: [["mutations_performed"]]
     tools_used: [ada_card_context]
-    max_elapsed_s: 15
+    # ada_card_context allows timeout=45 + one retry (~92s worst case)
+    # for board-api /board/context latency spikes under idc03 load.
+    max_elapsed_s: 120
 
 - id: attention-sweep
   prompt: "what needs my attention on the board?"

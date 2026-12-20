@@ -5,6 +5,7 @@ from __future__ import annotations
 import concurrent.futures
 import functools
 import hashlib
+import http.client
 import json
 import os
 import re
@@ -245,14 +246,30 @@ def _card_action_state(card: dict[str, Any]) -> tuple[str, str]:
 
 
 def _board_get(view: str, params: dict[str, Any] | None = None,
-               timeout: float = 20) -> Any:
+               timeout: float = 20, retries: int = 0) -> Any:
     """GET a computed board view — the phase-2 thin doors
-    (board-api /board/*, backed by scripts/board/board_views.py)."""
+    (board-api /board/*, backed by scripts/board/board_views.py).
+
+    retries covers transport-level failures only (timeout, refused/reset
+    connection, truncated response); HTTPError still raises immediately
+    since a 4xx/5xx is a definitive answer, not a flake. All /board/*
+    doors are read-only, so a retry cannot double-apply."""
     qs = ""
     if params:
         qs = "?" + urllib.parse.urlencode(
             {k: v for k, v in params.items() if v is not None})
-    return _get_json(f"/board/{view}{qs}", timeout=timeout)
+    path = f"/board/{view}{qs}"
+    for attempt in range(retries + 1):
+        try:
+            return _get_json(path, timeout=timeout)
+        except urllib.error.HTTPError:
+            raise
+        except (urllib.error.URLError, TimeoutError, ConnectionError,
+                http.client.HTTPException):
+            if attempt >= retries:
+                raise
+            time.sleep(min(2.0 * (attempt + 1), 5.0))
+    raise AssertionError("unreachable")
 
 
 def find_card(reference: str) -> dict[str, Any]:
@@ -1483,10 +1500,14 @@ def ada_card_context(card_reference: str, max_files: int = 8) -> str:
     Computed server-side by board-api /board/context (card-context.py).
     """
     try:
+        # /board/context scans the whole card store + repo tree
+        # server-side; under idc03 load it has exceeded the 20s default
+        # (ada-ocb-eval card-context-pack flake, ADA-2826). Give it a
+        # wider budget plus one transport retry.
         data = _board_get("context", {
             "ref": card_reference,
             "max_files": max(0, min(int(max_files), 12)),
-        })
+        }, timeout=45, retries=1)
         return json.dumps({
             "ok": True,
             "operation": "card-context",

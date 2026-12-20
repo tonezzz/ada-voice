@@ -169,8 +169,8 @@ def test_context_pack_deadline_marks_unfinished_source(ada_mcp, monkeypatch):
 def test_card_context_proxies_context_door(ada_mcp, monkeypatch):
     calls = []
 
-    def fake(view, params=None, timeout=20):
-        calls.append((view, params, timeout))
+    def fake(view, params=None, timeout=20, retries=0):
+        calls.append((view, params, timeout, retries))
         return {"card": {"id": "c1", "ref": "ADA-0172"},
                 "context_markdown": "# Card ADA-0172\nwork pack"}
 
@@ -182,12 +182,15 @@ def test_card_context_proxies_context_door(ada_mcp, monkeypatch):
     assert doc["card"] == {"id": "c1", "ref": "ADA-0172"}
     assert doc["pack_markdown"] == "# Card ADA-0172\nwork pack"
     assert doc["mutations_performed"] == []
-    # max_files clamps to 12; the door call carries ref + max_files
-    assert calls == [("context", {"ref": "ADA-0172", "max_files": 12}, 20)]
+    # max_files clamps to 12; the door call carries ref + max_files and
+    # the widened timeout/retry budget for board-api latency spikes
+    # (ADA-2826)
+    assert calls == [("context", {"ref": "ADA-0172", "max_files": 12},
+                      45, 1)]
 
 
 def test_card_context_error_envelope(ada_mcp, monkeypatch):
-    def boom(view, params=None, timeout=20):
+    def boom(view, params=None, timeout=20, retries=0):
         raise RuntimeError("board down")
     monkeypatch.setattr(ada_mcp, "_board_get", boom)
     doc = json.loads(_tool(ada_mcp, "ada_card_context")("ADA-0172"))
