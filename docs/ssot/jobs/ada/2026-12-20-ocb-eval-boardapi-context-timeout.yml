@@ -1,0 +1,64 @@
+# SSOT Job: ocb-eval card-context-pack flake — board-api /board/context timeout
+# Card: ada-ocb-eval-boardapi-timeout-flake (chaba kanban, ADA-2826).
+# Dispatch 20261220-085118 on mn01, branch
+# dispatch/20261220-085118-goal-stop-ada-ocb-eval-service (ada-voice).
+
+
+title: >-
+  ada-ocb-eval card-context-pack FAILed 9/10 whenever board-api
+  /board/context exceeded the bridge's 20s _board_get timeout under
+  idc03 load (runs 12-17/12-18/12-20, self-recovering; healthy call
+  ~6.3s). Fix (card option a): ada_card_context now calls the door
+  with timeout=45 + one transport retry (~92s worst case), and the
+  case budget rose 15s -> 120s. Companion server-side fix in chaba:
+  card-context.py referenced_files no longer exhausts a full **/
+  repo glob per filename token (next() + dedupe + cap 15).
+
+subtitle: >-
+  Root cause is board-api latency, not the eval fixture. The earlier
+  mddb-wedge resilience dispatch (5055f33, card
+  ada-ocb-eval-flake-ssot-cases-fail-while-b7b456) already marks
+  infra-flavored ok:false results DEGRADED — it is still unmerged on
+  origin (card closed before merge-sweep's in-scope window; see card
+  comms). This change is independent of it.
+
+planning:
+  goal: |
+    card-context-pack must not FAIL on a slow board-api. Done-when:
+    next 4 consecutive 6-hourly runs score 10/10 or failures show a
+    non-timeout cause.
+  scope: |
+    Delivered (ada-voice):
+      - opencode/ada_mcp.py: _board_get(view, params, timeout,
+        retries=0) — retries transport errors only (URLError,
+        TimeoutError, ConnectionError, http.client.HTTPException);
+        HTTPError raises immediately. Read-only doors, retry cannot
+        double-apply.
+      - ada_card_context: timeout=45, retries=1.
+      - tests/eval_ocb/cases.yml: card-context-pack max_elapsed_s
+        15 -> 120 (covers ~92s worst case).
+      - tests/test_opencode_ada_mcp_board_retry.py: new — retry
+        semantics + the context call's timeout/retry contract.
+      - tests/test_opencode_ada_mcp_context_pack.py: proxy test
+        updated to the new _board_get signature/expectations.
+    Delivered (chaba, same dispatch branch):
+      - scripts/board/card-context.py referenced_files: next() instead
+        of list(repo.glob("**/name"))[:1], bare names deduped and
+        capped at 15 — bounds /board/context's repo scan.
+    Verified:
+      - uv run --with pytest --with pyyaml --with httpx --with mcp:
+        107 passed across the opencode/ada_mcp + ocb_eval suites.
+      - python3 scripts/ocb-eval.py --dry-run: 10/10 PASS,
+        card-context-pack 6.8s.
+  rollback: |
+    Revert the dispatch merge; the bridge syncs from origin/main so
+    idc02 picks it up on the next ada-ocb-bridge-sync tick after merge.
+
+execution:
+  host: mn01
+  repo: ada-voice (branch dispatch/20261220-085118-goal-stop-ada-ocb-eval-service)
+  notes: >-
+    Pushed via tony-dell (mn01 has no ada-voice GitHub credential):
+    git bundle -> scp -> fetch into tony-dell ~/CascadeProjects/ada-voice
+    -> git push origin dispatch/<tid>. merge-sweep merges it while the
+    card sits in review; ada-ocb-bridge-sync then ff's idc02's bridge.
