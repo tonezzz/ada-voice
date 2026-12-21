@@ -1,0 +1,51 @@
+# SSOT Job: Phantom re-voice may invoke the backing tool — promise-shaped
+# claims get a tool-call correction, not a second verbal promise
+# Card: ada-voice-phantom-write-claim-thai-dispatch-20261221.
+# Repro evidence: mddb-ops:11025 ada-ha-events-tony, session fd451a1e53
+# (2026-12-21T10:48:58+07:00 and 10:49:42+07:00 — phantom_write_claim +
+# phantom_claim_revoice pairs).
+
+title: Phantom re-voice → backing tool call for promise-shaped claims
+
+planning:
+  goal: |
+    Ada twice claimed she would update the ssot.jobs.yml path on idc02
+    and dispatch Devin "immediately" with no backing tool call. The
+    phantom gate fired correctly (phantom_write_claim +
+    phantom_claim_revoice), but the forced correction nudge ended with
+    "No tools, no markup" — so the correction turn could only produce
+    ANOTHER unbacked verbal promise. Goal: after a phantom_claim_revoice
+    on a promise-shaped claim (or when Tony confirms a fix/dispatch in
+    Thai), Ada actually invokes the backing board/dispatch tool.
+  scope: |
+    - backend/realtime_provider.py
+      * _PROMISE_CLAIM_RE — forward-promise frames (I'll/I will/let me/
+        gonna/dispatching; TH เดี๋ยว/จะ/จัดการให้/ส่งต่อให้) detected
+        inside an already-phantom claim text.
+      * _send_claim_correction — promise-shaped claims get a nudge that
+        invites the backing tool call ("the tool call is the honest
+        correction"); done-claims keep the strict "No tools" correction
+        (unprompted retry of a done-claim could double-write).
+        confirmed=true consent gates still apply inside the runner.
+      * _revoice_in_flight now survives the correction turn's mid-task
+        segment boundaries and releases only at its FINAL boundary —
+        a tool-using correction turn would otherwise consume the guard
+        at the first boundary and let a later segment's unbacked claim
+        arm a second re-voice.
+      * DEVIN_INSTRUCTIONS + KANBAN block: a Thai/English affirmation of
+        a proposed card write or dispatch (ใช่/จัดการเลย/ทำเลย) must be
+        answered with the kanban/devin call in the same turn.
+    - tests/test_provider_events.py — RevoiceToolCallSession +
+      RevoiceToToolCallTests (revoice→tool-call path, done-claim still
+      no-tools, guard survives tool-using correction) +
+      PromiseClaimRegexTests.
+
+status: implemented
+verification:
+  - "python3 -m pytest tests/test_provider_events.py -x -q → 64 passed"
+  - "python3 -m pytest tests/ -x -q → 2130 passed, 8 skipped"
+  - "python3 scripts/tool-lint.py → clean"
+notes: |
+  Live verification is observational: next phantom_claim_revoice on a
+  promise-shaped claim should show a tool_call (kanban/devin) inside the
+  correction turn in ada-ha-events-tony ops events.

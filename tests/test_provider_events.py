@@ -6,7 +6,7 @@ from google.genai import types
 
 from backend.realtime_provider import (
     GeminiLiveProvider, _claim_backing_call, _media_grounding_problems,
-    _phantom_claim, _RECALL_CLAIM_RE)
+    _phantom_claim, _PROMISE_CLAIM_RE, _RECALL_CLAIM_RE)
 
 
 class InterruptedSession:
@@ -753,6 +753,155 @@ class PhantomClaimRevoiceTests(unittest.IsolatedAsyncioTestCase):
             claim="I couldn't send it — the action was denied.")
         self.assertEqual(session.contents, [])
         self.assertNotIn("phantom_claim_revoice", ops)
+
+
+class RevoiceToolCallSession:
+    """mddb-ops:11025 session fd451a1e53 repro: a promise-shaped phantom
+    claim ('จะอัปเดต ssot.jobs.yml path บน idc02' / 'dispatching Devin
+    immediately') fires the re-voice, and the CORRECTION turn answers
+    with the backing tool call instead of a second verbal promise.
+
+    Message shape: phantom claim turn_complete -> (provider injects the
+    re-voice nudge) -> tool_call -> mid-task turn_complete -> final
+    narration turn_complete."""
+
+    CLAIM = ("เดี๋ยวจัดการให้อัปเดต ssot.jobs.yml path บน idc02 "
+             "— บันทึกไว้บนบอร์ดแล้วนะคะ")
+
+    def __init__(self, provider, tool="kanban",
+                 args=None, result=None, final_claim=None):
+        self.provider = provider
+        self.tool = tool
+        self.args = args if args is not None else {
+            "action": "file", "title": "fix path", "queue": False}
+        self.result = result if result is not None else {
+            "ok": True, "id": "card-1"}
+        self.final_claim = final_claim or (
+            "เรียบร้อยค่ะ อัปเดต ssot.jobs.yml path บน idc02 ให้แล้ว")
+        self.responses = []
+        self.contents = []
+        self._stage = 0
+
+    async def receive(self):
+        # Stage 0: the phantom promise claim — zero tool calls.
+        yield types.LiveServerMessage(
+            server_content=types.LiveServerContent(
+                output_transcription=types.Transcription(
+                    text=self.CLAIM),
+                turn_complete=True))
+        # Stage 1: the correction turn calls the backing tool.
+        yield types.LiveServerMessage(
+            tool_call=types.LiveServerToolCall(function_calls=[
+                types.FunctionCall(
+                    id="fix-1", name=self.tool, args=self.args)]))
+        # Gemini's real shape: the call segment closes with its own
+        # turn_complete (mid-task boundary), THEN the reply segment.
+        yield types.LiveServerMessage(
+            server_content=types.LiveServerContent(turn_complete=True))
+        # Stage 2: final narration of the correction turn.
+        yield types.LiveServerMessage(
+            server_content=types.LiveServerContent(
+                output_transcription=types.Transcription(
+                    text=self.final_claim),
+                turn_complete=True))
+        self.provider._closed = True
+
+    async def send_tool_response(self, *, function_responses):
+        self.responses.extend(function_responses)
+
+    async def send_client_content(self, **kwargs):
+        self.contents.append(kwargs)
+
+
+class RevoiceToToolCallTests(unittest.IsolatedAsyncioTestCase):
+    """Card ada-voice-phantom-write-claim-thai-dispatch-20261221:
+    after phantom_claim_revoice on a promise-shaped claim, the
+    correction turn must be ABLE to invoke the backing board/dispatch
+    tool — 'No tools' in the nudge forced a second unbacked promise."""
+
+    async def _run(self, **kwargs):
+        runner = MagicMock()
+        runner.execute = AsyncMock(
+            return_value=kwargs.pop("result", {"ok": True, "id": "c1"}))
+        provider = GeminiLiveProvider(tool_runner=runner)
+        session = RevoiceToolCallSession(provider, **kwargs)
+        provider._session = session
+        provider._emit_ops_event = MagicMock()
+        async for _ in provider.events():
+            pass
+        ops = [c.args[0] for c in
+               provider._emit_ops_event.call_args_list
+               if c.args]
+        return runner, session, ops
+
+    async def test_promise_claim_nudge_permits_tool_call(self):
+        runner, session, ops = await self._run()
+        # The re-voice fired once, and its nudge invites the backing
+        # call rather than forbidding tools.
+        self.assertEqual(ops.count("phantom_claim_revoice"), 1)
+        self.assertEqual(len(session.contents), 1)
+        nudge = session.contents[0]["turns"].parts[0].text
+        self.assertIn("backing tool", nudge)
+        self.assertNotIn("No tools", nudge)
+        # The correction turn actually invoked kanban action='file'.
+        runner.execute.assert_awaited_once()
+        name, args = runner.execute.await_args.args[:2]
+        self.assertEqual(name, "kanban")
+        self.assertEqual(args.get("action"), "file")
+
+    async def test_done_claim_nudge_still_forbids_tools(self):
+        # A completed-claim phantom ("I filed it") keeps the strict
+        # no-tools correction — retrying a done-claim unprompted could
+        # double-write.
+        provider = GeminiLiveProvider(tool_runner=MagicMock())
+        session = PhantomSendTurnSession(
+            provider, None, None,
+            claim="Done — I filed a card for it on the board.")
+        provider._session = session
+        provider._emit_ops_event = MagicMock()
+        async for _ in provider.events():
+            pass
+        self.assertEqual(len(session.contents), 1)
+        nudge = session.contents[0]["turns"].parts[0].text
+        self.assertIn("No tools", nudge)
+
+    async def test_revoice_guard_survives_tool_using_correction(self):
+        # The correction turn calls a READ (no backing), then its final
+        # segment re-claims unbacked — the _in_revoice guard must still
+        # be armed at the FINAL boundary (it used to be consumed by the
+        # mid-task one), so no second re-voice loops.
+        runner, session, ops = await self._run(
+            args={"action": "list"},
+            result={"ok": True, "cards": []},
+            final_claim="บันทึกไว้บนบอร์ดแล้วค่ะ")
+        runner.execute.assert_awaited_once()
+        self.assertEqual(len(session.contents), 1)
+        self.assertEqual(ops.count("phantom_claim_revoice"), 1)
+        self.assertEqual(ops.count("phantom_write_claim"), 2)
+
+
+class PromiseClaimRegexTests(unittest.TestCase):
+    """_PROMISE_CLAIM_RE separates 'I will dispatch/file it' promises
+    (tool-call correction allowed) from done-claims (strict no-tools)."""
+
+    def test_promise_frames(self):
+        for text in (
+            "I'll dispatch Devin right away — card filed.",
+            "I will update the path on idc02, saved on the board.",
+            "เดี๋ยวจัดการให้อัปเดต ssot.jobs.yml path บน idc02 "
+            "— บันทึกไว้บนบอร์ดแล้วนะคะ",
+            "dispatching Devin immediately, noted on the board.",
+        ):
+            self.assertTrue(_PROMISE_CLAIM_RE.search(text), text)
+
+    def test_done_claims_have_no_promise_frame(self):
+        for text in (
+            "Done — I filed a card for it on the board.",
+            "I sent it to your LINE.",
+            "It's stored under gate-remote now.",
+        ):
+            self.assertIsNone(_PROMISE_CLAIM_RE.search(text), text)
+
 
 class MediaClaimGuardTests(unittest.TestCase):
     """ada-tv-action-hallucinated-input (2026-10-09, transcript

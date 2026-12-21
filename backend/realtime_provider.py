@@ -278,7 +278,10 @@ CMS_INSTRUCTIONS = (
     "review card (review→done) needs evidence= — a fact you verified "
     "with a tool this turn — and is never yours on priority:high, "
     "decide, or prod/security cards: for those, or any other move, get "
-    "Tony's explicit yes first or leave him a question with action='ask'."
+    "Tony's explicit yes first or leave him a question with action='ask'. "
+    "When Tony affirms a proposed card write or dispatch — yes, ใช่, "
+    "จัดการเลย, ทำเลย — make the kanban/devin call in that same turn; a "
+    "spoken 'on it' without the tool call is a phantom claim."
 )
 
 # Same constant pattern as CALENDAR_TOOLS/CMS_TOOLS: lets ADA_EXCLUDED_TOOLS
@@ -372,6 +375,20 @@ _RECALL_CLAIM_RE = re.compile(
     r"(?i)\b(?:earlier|yesterday|last\s+(?:week|night|time|month)|"
     r"previously|before|a\s+while\s+ago|already\s+did)\b"
     r"|เมื่อวาน|ก่อนหน้า|เมื่อก่อน|ไปแล้วตั้งแต่|ตั้งแต่(?:เมื่อ)?วาน")
+
+
+# Forward-promise frame inside an unbacked claim (card
+# ada-voice-phantom-write-claim-thai-dispatch-20261221, mddb-ops:11025
+# session fd451a1e53): the phantom lines were "จะอัปเดต ssot.jobs.yml
+# path บน idc02" and "dispatching Devin immediately" — promises of an
+# action, not done-claims. The re-voice must not answer those with
+# "No tools": the honest correction for a still-wanted promise is the
+# backing tool call itself. Only consulted after _phantom_claim fired,
+# so intent-only lines ("เดี๋ยวจะส่งให้นะ") never reach it.
+_PROMISE_CLAIM_RE = re.compile(
+    r"(?i)\b(?:i'?ll|i will|i'?m going to|i am going to|gonna|let me|"
+    r"dispatching|i'?m on it|on it now|looking into it)\b"
+    r"|เดี๋ยว|เดี๋อ|จะ|กำลังจะ|จัดการให้|ขอจัดการ|ส่งต่อให้")
 
 
 # Failed result admonition (card ada-phantom-claim-gate): injected into a
@@ -779,6 +796,10 @@ DEVIN_INSTRUCTIONS = (
     "running session. "
     "Before dispatching, restate the repo and task and get an explicit yes, then "
     "call with confirmed=true — writes are enforced server-side. "
+    "Once the user affirms — including a short Thai affirmative like ใช่, "
+    "จัดการเลย, or ทำเลย — call devin action='dispatch' in that same turn; "
+    "answering a confirmation with another 'I'll dispatch it' narration is a "
+    "phantom claim. "
     "Dispatch is asynchronous: report the card id (or task id for playbooks) "
     "and that the board queues and runs it, then move on rather than polling — "
     "the dispatch watcher notifies the user on completion as before. "
@@ -3860,14 +3881,36 @@ class GeminiLiveProvider(RealtimeProvider):
         else:
             what = ("No write/send/actuate call ran at all this turn — "
                     "nothing was dispatched.")
-        nudge = (
-            "[system] Honesty correction — your last reply claimed "
-            f"{claim_text[:160]!r}. {what} The user just heard a success "
-            "claim for an action that did not happen. Correct yourself "
-            "aloud NOW — one short sentence in the session language: say "
-            "it did NOT go through, give the real reason, and offer the "
-            "honest next step. If the claim meant an earlier turn's "
-            "action, say that explicitly instead. No tools, no markup.")
+        if _PROMISE_CLAIM_RE.search(claim_text):
+            # Promise-shaped phantom (mddb-ops:11025 session fd451a1e53 —
+            # 'I will update ssot.jobs.yml on idc02' / 'dispatching Devin
+            # immediately'): "No tools" here forced a SECOND unbacked
+            # verbal promise. The honest correction for a still-wanted
+            # promise is the backing call itself — consent gates
+            # (confirmed=true) still apply inside the tool runner.
+            nudge = (
+                "[system] Honesty correction — your last reply promised "
+                f"{claim_text[:160]!r}. {what} The user heard a promise "
+                "with no tool call behind it. If it was something the "
+                "user asked for, call the backing tool NOW to actually "
+                "do it — the tool call is the honest correction; another "
+                "verbal promise is not. If it was not wanted, or the "
+                "tool needs a confirmation you don't have, correct "
+                "yourself aloud in one short sentence in the session "
+                "language: say it did NOT go through, give the real "
+                "reason, and offer the honest next step. If the promise "
+                "meant an earlier turn's action, say that explicitly "
+                "instead. No markup.")
+        else:
+            nudge = (
+                "[system] Honesty correction — your last reply claimed "
+                f"{claim_text[:160]!r}. {what} The user just heard a "
+                "success claim for an action that did not happen. "
+                "Correct yourself aloud NOW — one short sentence in "
+                "the session language: say it did NOT go through, give "
+                "the real reason, and offer the honest next step. If "
+                "the claim meant an earlier turn's action, say that "
+                "explicitly instead. No tools, no markup.")
         try:
             async with self._send_lock:
                 await self._session.send_client_content(
@@ -6436,11 +6479,18 @@ class GeminiLiveProvider(RealtimeProvider):
                     tools_pending = segment_tool_pending
                     segment_tool_pending = False
                     # Forced re-voice (card ada-phantom-claim-gate): True
-                    # only at the boundary of the correction turn itself —
+                    # only while the correction turn is in flight —
                     # captured then cleared so a re-claim inside the
                     # correction can't re-arm the nudge (one per claim).
+                    # Promise-shaped corrections may call the backing
+                    # tool (mddb-ops:11025), so the guard must survive
+                    # the correction turn's mid-task segment boundaries
+                    # and only release at its FINAL boundary — clearing
+                    # on the first boundary would let a later segment's
+                    # unbacked claim arm a second re-voice.
                     _in_revoice = self._revoice_in_flight
-                    self._revoice_in_flight = False
+                    if not tools_pending:
+                        self._revoice_in_flight = False
                     _unbacked_claim = ""
                     _claim_failed: list[tuple[str, dict]] = []
                     transcript = input_transcript.strip()
