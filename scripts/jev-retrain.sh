@@ -56,7 +56,7 @@ fi
 
 echo "[4/5] deploy to $SERVE_HOST"
 scp -q "$WORK/ckpt.tgz" "$SERVE_HOST:/tmp/ckpt-$STAMP.tgz"
-ssh "$SERVE_HOST" "cd ~/jev-student && cp -r ckpt ckpt-bak-$STAMP 2>/dev/null; ls -dt ckpt-bak-* 2>/dev/null | tail -n +3 | xargs -r rm -rf; rm -rf ckpt && tar xzf /tmp/ckpt-$STAMP.tgz && systemctl --user restart jev-student && sleep 12 && curl -s $SERVE_URL/health"
+ssh "$SERVE_HOST" "cd ~/jev-student && cp -r ckpt ckpt-bak-$STAMP 2>/dev/null; ls -dt ckpt-bak-* 2>/dev/null | tail -n +3 | xargs -r rm -rf; rm -rf ckpt && tar xzf /tmp/ckpt-$STAMP.tgz && systemctl --user restart jev-student && curl -fsS --connect-timeout 2 --max-time 5 --retry 15 --retry-delay 2 --retry-connrefused $SERVE_URL/health"
 
 echo "[5/5] bench the new model"
 ssh "$SERVE_HOST" "cd ~/CascadeProjects/ada-voice && timeout 300 .venv/bin/python tests/bench/jev-bench.py $SERVE_URL --mddb http://idc03.taila0626a.ts.net:11023/v1 --report-cms 2>&1 | tail -18"
