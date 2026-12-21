@@ -1,0 +1,76 @@
+# SSOT Job: CMS-plane circuit breaker for ada_memory_search fan-out
+# Card: ada-memory-search-cms-plane-circuit-breaker. Dispatch
+# 25691221-081213-root-cause-verified-live-2026-.
+
+title: >
+  mddb-cms (:11027) wedge no longer stalls bank='all' memory_search —
+  tight per-plane read timeout + in-process circuit breaker with
+  half-open probe
+
+context:
+  symptom: |
+    Verified live 2026-12-21: ada-ha-tony loads 25 memory banks spanning
+    primary mddb (:11023) and mddb-cms (:11027). When mddb-cms wedges,
+    :11023 answers in <500ms but memory_search(bank="all") fans out via
+    asyncio.gather across all banks and blocks on :11027 timeouts —
+    every Ada memory read goes slow. :11027 wedges are a recurring
+    idc03 CPU-saturation event.
+  root_cause: |
+    MddbClient routed CMS collections to MDDB_CMS_URL correctly, but all
+    reads shared the 20s httpx default and vector_search retried
+    5xx/transport failures with 3s+8s backoff — a hung CMS plane could
+    hold a bank slot for ~20s+ per attempt inside the gather.
+
+changes:
+  - file: backend/mddb_client.py
+    what: |
+      - ADA_CMS_PLANE_TIMEOUT_S (env, default 2.5): per-request timeout
+        passed on every CMS-plane read in _read_post (search,
+        vector-search, get). Primary/ops/logs planes keep the 20s
+        client default.
+      - ADA_CMS_CIRCUIT_THRESHOLD (default 2) /
+        ADA_CMS_CIRCUIT_COOLDOWN_S (default 45): in-process breaker per
+        client. Consecutive CMS timeouts/5xx open the circuit; while
+        open _read_post raises CmsPlaneOpenError instantly (callers
+        already degrade to []). After cooldown a single half-open probe
+        is admitted (_cms_probe_in_flight); success resets, failure
+        reopens for another cooldown.
+      - vector_search stops burning its 3s/8s retry backoff once the
+        CMS circuit is open.
+      - Explicit-base_url clients never route CMS, so the breaker is
+        inert for pinned/lab clients.
+  - file: backend/memory_ops.py
+    what: |
+      memory_search fan-out (bank='all' and comma lists) pre-filters
+      banks whose collection's CMS circuit is open; single-bank CMS
+      searches fail fast the same way. Result carries degraded:true +
+      cms_plane_skipped:true (+ cms_plane_skipped_banks) while open.
+      _cms_plane_open() is duck-typed on the client TYPE so AsyncMock/
+      FakeMddb test doubles never trip it.
+  - file: tests/test_cms_plane_circuit.py
+    what: |
+      11 tests: tight-timeout kwarg on CMS reads only; circuit opens
+      after 2 failures and skips with zero HTTP in <50ms; half-open
+      probe recovers on success and reopens on failure; pinned client
+      inert; fan-out unchanged when healthy; wedged CMS returns primary
+      hits fast; open circuit skips CMS banks with no plane traffic;
+      recovery after cooldown; single-bank fast-fail.
+  - file: opencode/ada_mcp.py
+    what: |
+      Assessed, no change: its CMS legs (_mddb_post -> ssot_search etc.)
+      are deadline-bounded single calls with retry, not a gather
+      fan-out; ada_memory_search there reads MDDB_MEMORY (:11023) plus
+      local files, never the CMS plane.
+
+verification:
+  - python3 -m pytest tests/test_cms_plane_circuit.py -x -q  -> 11 passed
+  - python3 -m pytest tests/ -x -q  -> 2125 passed, 8 skipped
+  - python3 scripts/tool-lint.py  -> clean
+
+notes:
+  - Writes (add/update/delete) to CMS collections are untouched — still
+    20s default; the breaker covers the read path only, per card spec.
+  - record_use_bg's update_document merge-read uses prefer_leader and
+    bypasses _read_post — a wedged CMS can still leave a background
+    bookkeeping task hanging up to the 20s client timeout; best-effort,
+    does not block recall.

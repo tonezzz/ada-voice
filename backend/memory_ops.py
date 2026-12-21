@@ -533,6 +533,20 @@ async def _bank_docs(
     )
 
 
+def _cms_plane_open(mddb: Any, collection: str) -> bool:
+    """CMS-plane circuit breaker query (card
+    ada-memory-search-cms-plane-circuit-breaker). Duck-typed on purpose:
+    AsyncMock/FakeMddb test doubles don't implement cms_plane_open and
+    must simply never skip — check the type, not the instance attr, so
+    an auto-mocked coroutine is never created."""
+    if getattr(type(mddb), "cms_plane_open", None) is None:
+        return False
+    try:
+        return bool(mddb.cms_plane_open(collection))
+    except Exception:
+        return False
+
+
 def _check_bank_allowed(
     registry: MemoryBankRegistry, bank: str, person_entity: str | None
 ) -> None:
@@ -736,6 +750,18 @@ async def memory_search(
                     "reranked": True,
                     "refined_age_s": refined.get("age_s"),
                 }
+        # CMS-plane circuit breaker: while mddb-cms (:11027) is wedged,
+        # skip its banks so the gather returns primary-plane hits
+        # immediately instead of blocking on CMS timeouts.
+        cms_skipped: list[str] = []
+        if any(_cms_plane_open(mddb, b.mddb_collection) for b in banks):
+            kept = []
+            for b in banks:
+                if _cms_plane_open(mddb, b.mddb_collection):
+                    cms_skipped.append(b.name)
+                else:
+                    kept.append(b)
+            banks = kept
         try:
             results = await asyncio.gather(
                 *(
@@ -751,7 +777,7 @@ async def memory_search(
                 q, banks, [], instance=registry.instance, degraded=True)
             raise
         hits: list[dict[str, Any]] = []
-        degraded = False
+        degraded = bool(cms_skipped)
         per_bank_ms = {
             b.name: round(elapsed * 1000)
             for b, (_docs, _deg, elapsed) in zip(banks, results)
@@ -791,12 +817,16 @@ async def memory_search(
                 mddb, banks, q, limit=limit,
                 include_inactive=include_inactive,
                 person_entity=person_entity, instance=registry.instance)
-        return {
+        out = {
             "bank": "all" if fanout_all else bank_spec,
             "count": len(hits),
             "hits": hits,
             "degraded": degraded,
         }
+        if cms_skipped:
+            out["cms_plane_skipped"] = True
+            out["cms_plane_skipped_banks"] = cms_skipped
+        return out
 
     # Resolve personal → person-scoped bank when speaker is identified
     if str(bank) == "personal" and person_entity:
@@ -816,6 +846,19 @@ async def memory_search(
                 "reranked": True,
                 "refined_age_s": refined.get("age_s"),
             }
+    if _cms_plane_open(mddb, b.mddb_collection):
+        # CMS-plane circuit open — fail fast instead of eating the
+        # per-plane timeout on a known-wedged store.
+        _log_search_timing(
+            b.name, 1, {b.name: 0},
+            time.perf_counter() - t_start, [], True)
+        return {
+            "bank": b.name,
+            "count": 0,
+            "hits": [],
+            "degraded": True,
+            "cms_plane_skipped": True,
+        }
     try:
         docs, degraded, elapsed = await _timed_bank_docs(
             mddb, b, q, limit, include_inactive)

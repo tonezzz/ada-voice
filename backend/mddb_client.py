@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import time
 from typing import Any
 
 import httpx
@@ -46,6 +47,26 @@ MDDB_READ_MODE = os.environ.get("MDDB_READ_MODE", "prefer")
 MDDB_READ_MAX_LAG_MS = float(os.environ.get("MDDB_READ_MAX_LAG_MS", "120000"))
 _READ_CHECK_TTL_S = 30.0
 
+# CMS-plane (:11027 mddb-cms) resilience — verified live 2026-12-21: a
+# wedged CMS listener leaves the primary :11023 healthy, but bank='all'
+# fan-out blocked on CMS timeouts. CMS reads get a tighter per-request
+# timeout plus an in-process circuit breaker: N consecutive CMS
+# timeouts/5xx open the circuit for ADA_CMS_CIRCUIT_COOLDOWN_S, then a
+# single half-open probe decides recovery. While open, memory_search
+# fast-skips CMS-plane banks instead of stalling the whole fan-out.
+ADA_CMS_PLANE_TIMEOUT_S = float(
+    os.environ.get("ADA_CMS_PLANE_TIMEOUT_S", "2.5"))
+ADA_CMS_CIRCUIT_THRESHOLD = int(
+    os.environ.get("ADA_CMS_CIRCUIT_THRESHOLD", "2"))
+ADA_CMS_CIRCUIT_COOLDOWN_S = float(
+    os.environ.get("ADA_CMS_CIRCUIT_COOLDOWN_S", "45"))
+
+
+class CmsPlaneOpenError(RuntimeError):
+    """Raised when a CMS-plane read is skipped because the circuit is
+    open (or a half-open probe is already in flight). Callers treat it
+    like any other read failure — fast, never retried."""
+
 class MddbClient:
     """Thin async client for the MDDB v1 HTTP API."""
 
@@ -75,6 +96,10 @@ class MddbClient:
         self._client = httpx.AsyncClient(timeout=httpx.Timeout(20.0))
         self._follower_ok_at = float("-inf")
         self._follower_ok = False
+        # CMS-plane circuit breaker state (see ADA_CMS_* constants).
+        self._cms_failures = 0
+        self._cms_open_until = 0.0
+        self._cms_probe_in_flight = False
 
     def is_ops_routed(self, collection: str) -> bool:
         """True when this client routes the collection to the ops store
@@ -134,22 +159,84 @@ class MddbClient:
             return [b for b in (self.base_url, follower) if b]
         return [b for b in (follower, self.base_url) if b]
 
+    def _is_cms(self, collection: str) -> bool:
+        """True when reads for this collection route to the CMS plane —
+        only on the default leader client (explicit base_url pins a store)."""
+        return bool(self._cms_url) and is_cms_collection(collection)
+
+    def cms_plane_open(self, collection: str) -> bool:
+        """True while the CMS-plane circuit is open for this collection:
+        cooldown still running, or a half-open probe is in flight. Sync —
+        callers (memory_ops fan-out) use it to fast-skip CMS banks."""
+        if not self._is_cms(collection):
+            return False
+        now = time.monotonic()
+        if now < self._cms_open_until:
+            return True
+        # Cooldown elapsed but the circuit record is still open: only the
+        # single in-flight half-open probe is admitted.
+        return bool(self._cms_open_until) and self._cms_probe_in_flight
+
+    def _cms_claim(self, collection: str) -> bool:
+        """Gate a CMS-plane read. Returns True when this call is the
+        half-open probe; raises CmsPlaneOpenError while the circuit is
+        open. No-op for non-CMS collections."""
+        if not self._is_cms(collection):
+            return False
+        now = time.monotonic()
+        if now < self._cms_open_until:
+            raise CmsPlaneOpenError(collection)
+        if self._cms_open_until:
+            # Cooldown elapsed — half-open: admit exactly one probe.
+            if self._cms_probe_in_flight:
+                raise CmsPlaneOpenError(collection)
+            self._cms_probe_in_flight = True
+            return True
+        return False
+
+    def _cms_ok(self, probe: bool) -> None:
+        self._cms_failures = 0
+        self._cms_open_until = 0.0
+        self._cms_probe_in_flight = False
+
+    def _cms_failed(self, probe: bool) -> None:
+        self._cms_failures += 1
+        if probe or self._cms_failures >= ADA_CMS_CIRCUIT_THRESHOLD:
+            self._cms_open_until = (
+                time.monotonic() + ADA_CMS_CIRCUIT_COOLDOWN_S)
+            logger.warning(
+                "mddb cms-plane circuit OPEN for %.0fs "
+                "(failures=%d probe=%s)",
+                ADA_CMS_CIRCUIT_COOLDOWN_S, self._cms_failures, probe)
+        self._cms_probe_in_flight = False
+
     async def _read_post(
         self, collection: str, path: str, payload: dict[str, Any]
     ) -> httpx.Response:
         """POST a read against each base in order. Transport errors and
         5xx fall through to the next base; anything else (incl. 404) is
         returned so the caller keeps its own status handling."""
+        cms = self._is_cms(collection)
+        probe = self._cms_claim(collection) if cms else False
+        kwargs = {"timeout": ADA_CMS_PLANE_TIMEOUT_S} if cms else {}
         bases = await self._read_bases(collection)
         for i, base in enumerate(bases):
             try:
-                resp = await self._client.post(base + path, json=payload)
+                resp = await self._client.post(
+                    base + path, json=payload, **kwargs)
             except Exception:
+                if cms:
+                    self._cms_failed(probe)
                 if i < len(bases) - 1:
                     continue
                 raise
-            if resp.status_code >= 500 and i < len(bases) - 1:
-                continue
+            if resp.status_code >= 500:
+                if cms:
+                    self._cms_failed(probe)
+                if i < len(bases) - 1:
+                    continue
+            elif cms:
+                self._cms_ok(probe)
             return resp
         raise RuntimeError("unreachable")
 
@@ -256,7 +343,8 @@ class MddbClient:
                 resp = await self._read_post(
                     collection, "/vector-search", payload
                 )
-                if resp.status_code >= 500 and attempt < len(delays):
+                if (resp.status_code >= 500 and attempt < len(delays)
+                        and not self.cms_plane_open(collection)):
                     await asyncio.sleep(delays[attempt])
                     continue
                 resp.raise_for_status()
@@ -266,6 +354,11 @@ class MddbClient:
                     for item in results
                 ]
             except (httpx.TransportError, asyncio.TimeoutError) as exc:
+                # CMS-plane failures feed the circuit breaker inside
+                # _read_post — once it opens, stop burning retry backoff.
+                if self.cms_plane_open(collection):
+                    logger.error("mddb vector_search failed: %s", exc)
+                    return None
                 if attempt < len(delays):
                     await asyncio.sleep(delays[attempt])
                     continue
