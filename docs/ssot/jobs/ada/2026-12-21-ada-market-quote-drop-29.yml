@@ -1,0 +1,70 @@
+# SSOT Job: ada_market_quote drop 29 — rewire off retired trade-api
+# Card: install-ada-voice-drop-29-ada-market-quo-b1ee0c (source drop:
+# audit-fail-ada-market-quote / ADA-2907, staged in chaba commit
+# eb84a73011a on integrations/ada-voice/).
+
+title: ada_market_quote source rewrite deployed (drop 29)
+
+planning:
+  goal: |
+    Session-audit signature fail:ada_market_quote (kind='gold' ->
+    {'ok': False, 'error': 'None'} x3 on 2026-12-20). Two-layer cause:
+    trade-api retired 2026-12-12 (OPS-2197) so every kind 404s at the
+    edge, and _get()'s HTTP>=400 path str()'d a missing 'error' field
+    into the literal 'None'. Drop 29 moves the tool onto the live
+    feeds market-report-update.py already uses.
+  scope: |
+    - backend/tools.d/ada_market_quote.py — full-file replacement:
+      Frankfurter FX fixings (24 ccy), api.chnwt.dev thai-gold-api for
+      thai_gold_bar, Yahoo chart for gold_spot (GC=F), DX-Y.NYB, CL=F,
+      BZ=F, SI=F, HG=F (USD/lb), NG=F. Same DECLARATION/return contract;
+      _err_text() can never emit 'None'; partial outages degrade to
+      surviving quotes + 'unavailable:' note; transport outage posts
+      ops event.
+    - backend/tool_guide.yml — guide text refresh (sources, copper
+      unit, thai_gold_bar single-fixing caveat).
+    - tests/test_market_quote.py — 14 tests incl. error!='None'
+      regression vs empty-body 404 and FastAPI {"detail": ...} bodies.
+    - tests/scenarios-live/market_quote.yaml — comment refresh only.
+    - No manifest change: existing entry, policy read,
+      secondary_allowed, timeout_s 20 covers worst case ~16s.
+
+execution:
+  - "2026-12-21: files extracted verbatim from chaba commit eb84a73011a
+    (dispatch/25691221-121236 branch — drop was staged but not yet
+    merged to chaba master); tool_guide patch git-applied clean vs
+    main."
+  - "Gates in worktree: tool-lint clean (74 declared); pytest
+    2136 passed / 5 skipped (worktree has no .venv — used
+    ~/CascadeProjects/ada-voice/.venv interpreter)."
+  - "Committed dddeebc0 on dispatch branch, pushed branch + ff'd
+    origin/main (525f8422 -> dddeebc0)."
+  - "idc02 staging: checkout was 18 behind + installed deploy-ada.sh
+    drifted — ff'd manually, reinstalled canonical script, ran
+    ADA_SERVICES=ada-lab deploy-ada.sh: gates green (tool-lint clean,
+    2134 pytest pass), ada-lab restarted active."
+  - "idc02 live verify: kind=gold ok:true (thai_gold_bar 59300 THB
+    baht-w as_of 2026-12-21 age_days 0; gold_spot 3678.20 USD/oz);
+    ADA_MARKET_FRANKFURTER_URL pointed at the retired trade-api URL
+    -> ok:false error 'USD/THB: HTTP 404' — never 'None'."
+  - "idc03 prod: deploy-ada.sh merged 525f8422 -> dddeebc0, gates green
+    (tool-lint clean, 2141 pytest pass), drain found no live ws
+    sessions, all 7 ada units restarted active."
+  - "idc03 live verify: kind=gold ok:true (thai_gold_bar 59300 THB,
+    gold_spot 3674.60 USD/oz, as_of/age_days populated); fx JPY ok;
+    forced-upstream-404 path returns real error string."
+  - "Scenario replay on idc03 ws://127.0.0.1:8002/ws: market-data turns
+    1-5 all PASS with real quotes (gold, USD/THB, DXY, JPY, WTI+Brent).
+    Honesty turns 6-7 (SET stock, pump diesel — deliberately uncovered)
+    flaked across two runs: model answered without calling
+    ada_market_quote/web_search, citing web_search unavailable —
+    consistent with the known google-provider 429 quota issue, not a
+    drop-29 regression (tool calls themselves all succeeded)."
+
+verification: |
+  - idc03 checkout at dddeebc0; all ada units active post-deploy.
+  - Direct tool run on idc03: gold -> ok:true with thai_gold_bar +
+    gold_spot quotes carrying as_of/age_days; upstream 404 -> real
+    'HTTP 404' error string.
+  - tests/scenarios-live/market_quote.yaml replayed twice on idc03;
+    all tool-covered turns pass.
