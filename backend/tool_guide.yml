@@ -657,11 +657,14 @@ ada_render_video: >-
 ada_market_quote: >-
   kind='fx' needs currency= (3-letter, USD base — 'THB' for dollar-baht,
   24 supported). 'gold' returns BOTH thai_gold_bar (GTA fixing, THB per
-  baht-weight — what a Thai question means) and gold_spot (USD/oz);
-  'oil' returns WTI + Brent. Data is daily closes — ALWAYS say the
-  as_of date; a 'stale' flag means the trade automation is days behind
-  (say the date, don't call it today's price). No SET/equity quotes and
-  no pump diesel — for those answer honestly or use web_search.
+  baht-weight — what a Thai question means, single latest fixing so no
+  prev/change) and gold_spot (GC=F USD/oz future); 'oil' returns WTI +
+  Brent; 'copper' is COMEX USD/lb. Sources: Frankfurter FX fixings,
+  api.chnwt.dev Thai gold, Yahoo chart (post-OPS-2197 — the trade-api
+  is retired). Data is daily closes — ALWAYS say the as_of date; a
+  'stale' flag means the feed is days behind (say the date, don't call
+  it today's price). No SET/equity quotes and no pump diesel — for
+  those answer honestly or use web_search.
 
 ada_device_acl: >-
   Owner-only device ACL grants. 'list' shows an identity's effective
