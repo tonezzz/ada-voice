@@ -74,3 +74,17 @@ notes:
     bypasses _read_post — a wedged CMS can still leave a background
     bookkeeping task hanging up to the 20s client timeout; best-effort,
     does not block recall.
+
+spec_gap_verify_20261221-083915:
+  card: ada-memory-search-cms-plane-circuit-breaker-spec-gap
+  finding: |
+    The only uncovered spec item was "PR/branch is merged for staging/
+    prod deploy". Verified live in this worktree: f98aa302 is an
+    ancestor of origin/main (tip a24e72d, the merge of the parent
+    dispatch branch) — merge-sweep already landed the code on main.
+    Staging/prod deploy rides the standard gated deploy-ada.sh path on
+    idc02/idc03; dispatch rules forbid pushing/deploying from here.
+  reverify:
+    - git merge-base --is-ancestor f98aa302 origin/main -> MERGED
+    - .venv pytest tests/test_cms_plane_circuit.py -> 11 passed
+    - .venv pytest tests/test_memory_*.py test_bge_memory_shadow.py -> 168 passed
