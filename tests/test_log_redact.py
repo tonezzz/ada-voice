@@ -1,24 +1,47 @@
+import hashlib
 import logging
 import unittest
 
 from backend import log_redact
 
 
+def _dev_hash(value):
+    return "dev-" + hashlib.sha256(value.encode()).hexdigest()[:12]
+
+
 class RedactRequestTargetTests(unittest.TestCase):
     def test_ws_handshake_query(self):
         out = log_redact.redact_request_target(
             "/ws?device_id=termux-spike&api_key=ada-secret123&channel=web")
-        self.assertIn("device_id=termux-spike", out)
+        self.assertIn(f"device_id={_dev_hash('termux-spike')}", out)
         self.assertIn("channel=web", out)
         self.assertIn("api_key=<redacted>", out)
         self.assertNotIn("ada-secret123", out)
+        self.assertNotIn("termux-spike", out)
 
     def test_http_access_path_query(self):
         out = log_redact.redact_request_target(
             "/api/auth/status?api_key=ada-x&device_id=d1")
         self.assertIn("api_key=<redacted>", out)
-        self.assertIn("device_id=d1", out)
+        self.assertIn(f"device_id={_dev_hash('d1')}", out)
         self.assertNotIn("ada-x", out)
+        self.assertNotIn("device_id=d1", out)
+
+    def test_device_id_hash_deterministic_and_distinct(self):
+        a = log_redact.redact_request_target("/ws?device_id=dev-a&channel=web")
+        b = log_redact.redact_request_target("/ws?device_id=dev-a&channel=web")
+        c = log_redact.redact_request_target("/ws?device_id=dev-b&channel=web")
+        self.assertEqual(a, b)                      # same device correlates
+        self.assertNotEqual(a, c)                   # different device differs
+        self.assertIn(_dev_hash("dev-a"), a)
+        self.assertIn(_dev_hash("dev-b"), c)
+        # device_id mid-query and repeated params both hash.
+        out = log_redact.redact_request_target(
+            "/ws?channel=web&device_id=x1&device_id=x2")
+        self.assertIn(f"device_id={_dev_hash('x1')}", out)
+        self.assertIn(f"device_id={_dev_hash('x2')}", out)
+        self.assertNotIn("x1", out.replace(_dev_hash("x1"), ""))
+        self.assertNotIn("x2", out.replace(_dev_hash("x2"), ""))
 
     def test_secret_query_names(self):
         for name in ("api_key", "token", "key", "secret", "password",
@@ -41,7 +64,7 @@ class RedactRequestTargetTests(unittest.TestCase):
     def test_benign_targets_untouched(self):
         for target in (
             "/api/health",
-            "/ws?device_id=d1&channel=web&mode=text&chat_id=c1",
+            "/ws?channel=web&mode=text&chat_id=c1",
             "/api/auth/invites/user-kk",
             "/api/auth/keys/user-kk/redeem",
             "/api/auth/redeem-token",
@@ -67,8 +90,9 @@ class SecretScrubFilterTests(unittest.TestCase):
         self.assertTrue(log_redact.SecretScrubFilter().filter(rec))
         self.assertEqual(rec.args[0], "1.2.3.4:5678")
         self.assertIn("api_key=<redacted>", rec.args[1])
-        self.assertIn("device_id=d", rec.args[1])
+        self.assertIn(f"device_id={_dev_hash('d')}", rec.args[1])
         self.assertNotIn("ada-x", rec.args[1])
+        self.assertNotIn("device_id=d&", rec.args[1])
 
     def test_access_log_args_scrubbed(self):
         rec = self._record(
