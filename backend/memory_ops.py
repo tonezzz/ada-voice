@@ -1287,7 +1287,13 @@ def log_search_ledger_bg(
         loop = asyncio.get_running_loop()
     except RuntimeError:
         return
-    inst = str(instance or "unknown")
+    # ToolRunner is often built without instance_id (pwa_server,
+    # realtime_provider) — banks resolve via ADA_INSTANCE_ID env, so the
+    # ledger must use the same fallback or every record lands in
+    # ada-ha-memory-search-unknown.
+    inst = (str(instance).strip() if instance else "") or os.environ.get(
+        "ADA_INSTANCE_ID", "").strip() or "unknown"
+    record["instance"] = inst
     _search_ledger_buf.append(record)
     if len(_search_ledger_buf) >= _SEARCH_LEDGER_BATCH:
         loop.create_task(_flush_search_ledger(mddb, inst))
