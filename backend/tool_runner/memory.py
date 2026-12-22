@@ -342,10 +342,10 @@ class MemoryMixin:
                 logger.info(
                     "memory_search router enforce skip conf=%.3f "
                     "query=%r", verdict["confidence"], q_str[:80])
-                memory_ops.log_search_ledger_bg(self.mddb, self._instance_id, {
+                memory_ops.log_search_ledger_bg(self.mddb, getattr(self, "_instance_id", None), {
                     "ts": datetime.now(timezone.utc).isoformat(),
-                    "session_id": self.session_id,
-                    "caller": self.session_caller_name,
+                    "session_id": getattr(self, "session_id", None),
+                    "caller": getattr(self, "session_caller_name", None),
                     "query": q_str[:200],
                     "scope": scope_s, "bank": "skip", "limit": int(limit),
                     "count": 0, "degraded": False,
@@ -504,10 +504,10 @@ class MemoryMixin:
         # ADA-3052 arm 5: durable search ledger on the ops plane — the
         # join key for offline recall analysis (zero-hit mining, arm A/B,
         # per-bank latency). Fire-and-forget; never blocks the result.
-        memory_ops.log_search_ledger_bg(self.mddb, self._instance_id, {
+        memory_ops.log_search_ledger_bg(self.mddb, getattr(self, "_instance_id", None), {
             "ts": datetime.now(timezone.utc).isoformat(),
-            "session_id": self.session_id,
-            "caller": self.session_caller_name,
+            "session_id": getattr(self, "session_id", None),
+            "caller": getattr(self, "session_caller_name", None),
             "query": q_str[:200],
             "scope": scope_s,
             "bank": str(bank),
