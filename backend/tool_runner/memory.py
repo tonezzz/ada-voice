@@ -337,7 +337,7 @@ class MemoryMixin:
             # whether the vector fallback ran — plus degraded-plane
             # detail memory_search already computes.
             for k in ("search_mode", "fts_first_confident",
-                      "fts_first_max_raw", "degraded_banks",
+                      "fts_first_max_raw", "vector_leg", "degraded_banks",
                       "degraded_planes", "cms_plane_skipped",
                       "cms_plane_skipped_banks", "reranked",
                       "refined_age_s"):

@@ -106,6 +106,12 @@ ADA_PLANE_CONCURRENCY = int(os.environ.get("ADA_MEMORY_PLANE_CONCURRENCY", "3"))
 # the pre-FTS behavior; flip via env without a redeploy.
 ADA_MEMORY_SEARCH_MODE = os.environ.get("ADA_MEMORY_SEARCH_MODE", "vector")
 ADA_FTS_FIRST_THR = float(os.environ.get("ADA_FTS_FIRST_THR", "5.0"))
+# Phase-2 vector leg budget inside fts-first: on timeout the phase-1 FTS
+# hits are served degraded instead of nothing — the outer 8s tool budget
+# would otherwise cancel the whole search and return an empty error
+# (embed-pool outages, MEM-2965).
+ADA_FTS_FIRST_VECTOR_BUDGET_S = float(
+    os.environ.get("ADA_FTS_FIRST_VECTOR_BUDGET_S", "5.0"))
 _RRF_K = 60
 
 
@@ -784,8 +790,17 @@ async def _search_banks_fts_first(
         ], {
             "search_mode": "fts-first", "fts_first_confident": True,
             "fts_first_max_raw": round(max_raw, 3)}
-    vec_results = await _gather_bank_docs(
-        mddb, banks, q, limit, include_inactive, fts=False)
+    try:
+        vec_results = await asyncio.wait_for(
+            _gather_bank_docs(
+                mddb, banks, q, limit, include_inactive, fts=False),
+            timeout=ADA_FTS_FIRST_VECTOR_BUDGET_S)
+    except (asyncio.TimeoutError, TimeoutError):
+        return ([(_rrf_merge([docs]), True, elapsed)
+                 for docs, _d, elapsed in fts_results],
+                {"search_mode": "fts-first", "fts_first_confident": False,
+                 "fts_first_max_raw": round(max_raw, 3),
+                 "vector_leg": "timeout"})
     merged: list[tuple[list[dict[str, Any]], bool, float]] = []
     for b, (fdocs, fdeg, fel), (vdocs, vdeg, vel) in zip(
             banks, fts_results, vec_results):
@@ -1107,12 +1122,19 @@ async def memory_search(
             if confident:
                 docs, degraded, elapsed = fdocs, fdeg, fel
             else:
-                vdocs, vdeg, vel = await _timed_bank_docs(
-                    mddb, b, q, limit, include_inactive)
-                degraded = fdeg or vdeg
-                elapsed = fel + vel
-                docs = (vdocs if mddb.is_ops_routed(b.mddb_collection)
-                        else _rrf_merge([vdocs, fdocs]))
+                try:
+                    vdocs, vdeg, vel = await asyncio.wait_for(
+                        _timed_bank_docs(
+                            mddb, b, q, limit, include_inactive),
+                        timeout=ADA_FTS_FIRST_VECTOR_BUDGET_S)
+                except (asyncio.TimeoutError, TimeoutError):
+                    docs, degraded, elapsed = fdocs, True, fel
+                    search_meta["vector_leg"] = "timeout"
+                else:
+                    degraded = fdeg or vdeg
+                    elapsed = fel + vel
+                    docs = (vdocs if mddb.is_ops_routed(b.mddb_collection)
+                            else _rrf_merge([vdocs, fdocs]))
         else:
             docs, degraded, elapsed = await _timed_bank_docs(
                 mddb, b, q, limit, include_inactive)

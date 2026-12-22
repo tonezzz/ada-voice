@@ -2,6 +2,7 @@
 leg, score normalization, RRF fallback merge, and the env-gated mode
 switch. Bench evidence: tests/bench/memory_recall_bench.py --arm
 fts-first (recall@5 0.885, p50 ~60ms vs vector 0.673 / ~2.7s)."""
+import asyncio
 import json
 import tempfile
 import unittest
@@ -135,12 +136,15 @@ class FtsFirstModeTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self._old_mode = memory_ops.ADA_MEMORY_SEARCH_MODE
         self._old_thr = memory_ops.ADA_FTS_FIRST_THR
+        self._old_budget = memory_ops.ADA_FTS_FIRST_VECTOR_BUDGET_S
         memory_ops.ADA_MEMORY_SEARCH_MODE = "fts-first"
         memory_ops.ADA_FTS_FIRST_THR = 5.0
+        memory_ops.ADA_FTS_FIRST_VECTOR_BUDGET_S = 5.0
 
     def tearDown(self):
         memory_ops.ADA_MEMORY_SEARCH_MODE = self._old_mode
         memory_ops.ADA_FTS_FIRST_THR = self._old_thr
+        memory_ops.ADA_FTS_FIRST_VECTOR_BUDGET_S = self._old_budget
 
     def _mddb(self, fts_docs, vec_docs):
         mddb = AsyncMock()
@@ -185,6 +189,29 @@ class FtsFirstModeTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(out["fts_first_confident"])
         self.assertEqual(out["hits"][0]["key"], "only")
         mddb.vector_search.assert_not_called()
+
+    async def test_vector_timeout_serves_fts_hits_degraded(self):
+        # Embed path wedged: phase-2 vector exceeds the budget -> the
+        # phase-1 FTS hits still return (degraded) instead of the outer
+        # 8s tool timeout emptying the whole search.
+        memory_ops.ADA_FTS_FIRST_VECTOR_BUDGET_S = 0.05
+        mddb = AsyncMock()
+        mddb.is_ops_routed = lambda c: False
+        mddb.fts_search = AsyncMock(
+            side_effect=lambda **kw: [_doc("f1", 1.0)])
+
+        async def _slow_vector(**kw):
+            await asyncio.sleep(30)
+            return []
+        mddb.vector_search = AsyncMock(side_effect=_slow_vector)
+        mddb.search_documents = AsyncMock(return_value=[])
+        mddb.update_document = AsyncMock(return_value={})
+        out = await memory_ops.memory_search(
+            mddb, _registry(), "all", "weak fts query", limit=5)
+        self.assertEqual(out["vector_leg"], "timeout")
+        self.assertFalse(out["fts_first_confident"])
+        self.assertTrue(out["degraded"])
+        self.assertTrue(any(h["key"] == "f1" for h in out["hits"]))
 
     async def test_vector_mode_never_calls_fts(self):
         memory_ops.ADA_MEMORY_SEARCH_MODE = "vector"
