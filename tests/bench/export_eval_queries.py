@@ -73,14 +73,26 @@ def main() -> int:
                 {"collection": coll, "queries": queries}, indent=2) + "\n")
         print(f"wrote {len(sets)} files to {d}")
     if args.push:
+        # POST /v1/eval-queries takes ONE EvalQuery per call:
+        # {collection, id, query, expectedKeys, grades?{key:grade}}.
         for coll, queries in sets.items():
             base = m.plane_for(coll)
-            payload = {"collection": coll,
-                       "queries": [{"id": q["id"], "query": q["query"],
-                                    "keys": q["keys"]} for q in queries]}
-            resp = m.post(base, "/eval-queries", payload)
-            print(coll, "->", "ok" if resp is not None else "FAILED",
-                  str(resp)[:120] if resp else "")
+            ok_n = fail_n = 0
+            for q in queries:
+                grades = None
+                if q.get("grades") and q.get("keys"):
+                    grades = {k: g for k, g in zip(q["keys"], q["grades"])}
+                payload = {"collection": coll, "id": q["id"],
+                           "query": q["query"], "expectedKeys": q["keys"]}
+                if grades:
+                    payload["grades"] = grades
+                resp = m.post(base, "/eval-queries", payload)
+                if resp is not None and "error" not in str(resp)[:200]:
+                    ok_n += 1
+                else:
+                    fail_n += 1
+                    print(coll, q["id"], "->", str(resp)[:120])
+            print(coll, f"-> {ok_n} ok, {fail_n} failed")
     if not (args.emit or args.push):
         print(json.dumps(sets, indent=2))
     return 0

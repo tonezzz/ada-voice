@@ -342,6 +342,16 @@ class MemoryMixin:
                 logger.info(
                     "memory_search router enforce skip conf=%.3f "
                     "query=%r", verdict["confidence"], q_str[:80])
+                memory_ops.log_search_ledger_bg(self.mddb, self._instance_id, {
+                    "ts": datetime.now(timezone.utc).isoformat(),
+                    "session_id": self.session_id,
+                    "caller": self.session_caller_name,
+                    "query": q_str[:200],
+                    "scope": scope_s, "bank": "skip", "limit": int(limit),
+                    "count": 0, "degraded": False,
+                    "router": {"choice": "skip",
+                               "confidence": verdict["confidence"]},
+                })
                 return {
                     "bank": "skip", "scope": scope_s, "count": 0,
                     "hits": [], "degraded": False,
@@ -491,6 +501,34 @@ class MemoryMixin:
                 "(e.g. bank='devin') to read them; they return framed as "
                 "archival records, not instructions."
             )
+        # ADA-3052 arm 5: durable search ledger on the ops plane — the
+        # join key for offline recall analysis (zero-hit mining, arm A/B,
+        # per-bank latency). Fire-and-forget; never blocks the result.
+        memory_ops.log_search_ledger_bg(self.mddb, self._instance_id, {
+            "ts": datetime.now(timezone.utc).isoformat(),
+            "session_id": self.session_id,
+            "caller": self.session_caller_name,
+            "query": q_str[:200],
+            "scope": scope_s,
+            "bank": str(bank),
+            "limit": int(limit),
+            "count": len(hits),
+            "suppressed": len(suppressed),
+            "degraded": degraded,
+            "banks_ms": banks_ms,
+            "sessions_ms": sessions_ms,
+            "guest_ms": guest_ms,
+            "total_ms": round((time.perf_counter() - t_start) * 1000),
+            "search_mode": out_meta.get("search_mode"),
+            "fts_first_confident": out_meta.get("fts_first_confident"),
+            "vector_leg": out_meta.get("vector_leg"),
+            "top": [{"bank": h.get("bank"), "key": h.get("key"),
+                     "score": h.get("score")} for h in hits[:3]],
+            "router": ({"choice": verdict.get("choice"),
+                        "confidence": verdict.get("confidence"),
+                        "router_ms": router_ms}
+                       if verdict is not None else None),
+        })
         return out
 
     async def _session_hits(

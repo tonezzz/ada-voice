@@ -1213,6 +1213,87 @@ async def _record_use_safe(
         logger.debug("record_use failed for %r: %s", doc.get("key"), exc)
 
 
+# -- Search ledger (ADA-3052 arm 5) ----------------------------------------
+# Durable per-search telemetry: journal timing lines die with retention,
+# this buffer flushes batches to the ops plane
+# (ada-ha-memory-search-<instance>) where they are FTS-queryable and feed
+# the weekly rollup / zero-hit mining. Fire-and-forget — a ledger failure
+# must never break or slow recall.
+
+SEARCH_LEDGER_ENABLED = os.environ.get("ADA_SEARCH_LEDGER", "1") != "0"
+_SEARCH_LEDGER_BATCH = int(os.environ.get("ADA_SEARCH_LEDGER_BATCH", "20"))
+_SEARCH_LEDGER_FLUSH_S = float(os.environ.get("ADA_SEARCH_LEDGER_FLUSH_S", "60"))
+_search_ledger_buf: list[dict[str, Any]] = []
+_search_ledger_timer: asyncio.TimerHandle | None = None
+
+
+def _search_ledger_collection(instance: str) -> str:
+    return f"ada-ha-memory-search-{instance or 'unknown'}"
+
+
+async def _flush_search_ledger(mddb: MddbClient, instance: str) -> None:
+    global _search_ledger_buf
+    batch, _search_ledger_buf = _search_ledger_buf, []
+    if not batch:
+        return
+    now = datetime.now(timezone.utc)
+    content = "\n".join(
+        json.dumps(r, ensure_ascii=False, separators=(",", ":"))
+        for r in batch)
+    try:
+        await mddb.add_document(
+            collection=_search_ledger_collection(instance),
+            key=f"searches-{instance}-{now.strftime('%Y%m%d%H%M%S%f')}",
+            lang="en",
+            content_md=content,
+            meta={
+                "instance": [instance],
+                "kind": ["search-ledger"],
+                "count": [str(len(batch))],
+                "period_end": [now.isoformat()],
+            },
+        )
+    except Exception as exc:
+        logger.info("search ledger flush failed: %s", exc)
+
+
+def _ensure_ledger_timer(
+    loop: asyncio.AbstractEventLoop, mddb: MddbClient, instance: str
+) -> None:
+    global _search_ledger_timer
+    if _search_ledger_timer is not None:
+        return
+
+    def _fire() -> None:
+        global _search_ledger_timer
+        _search_ledger_timer = None
+        loop.create_task(_flush_search_ledger(mddb, instance))
+        _ensure_ledger_timer(loop, mddb, instance)
+
+    _search_ledger_timer = loop.call_later(_SEARCH_LEDGER_FLUSH_S, _fire)
+
+
+def log_search_ledger_bg(
+    mddb: MddbClient | None,
+    instance: str | None,
+    record: dict[str, Any],
+) -> None:
+    """Buffer one ada_memory_search call for the ops-plane ledger.
+    Silently skipped without a running loop (unit tests, sync callers)
+    or when mddb/a ledger is unavailable — telemetry never breaks recall."""
+    if not SEARCH_LEDGER_ENABLED or mddb is None:
+        return
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        return
+    inst = str(instance or "unknown")
+    _search_ledger_buf.append(record)
+    if len(_search_ledger_buf) >= _SEARCH_LEDGER_BATCH:
+        loop.create_task(_flush_search_ledger(mddb, inst))
+    _ensure_ledger_timer(loop, mddb, inst)
+
+
 def record_use_bg(
     mddb: MddbClient, collection: str, docs: list[dict[str, Any]]
 ) -> None:

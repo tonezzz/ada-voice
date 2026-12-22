@@ -44,6 +44,7 @@ OPS_COLLECTION_PREFIXES = (
     "ada-ha-snapshots-",
     "ada-ha-recall-summary-",
     "ada-ha-scenario-reports",
+    "ada-ha-memory-search-",
     "yomi-digest",
 )
 

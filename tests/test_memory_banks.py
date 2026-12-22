@@ -5,6 +5,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import AsyncMock
 
+from backend import memory_ops
 from backend.memory_banks import MemoryBankRegistry, doc_effective_status
 from backend.tool_runner import ToolRunner
 
@@ -975,6 +976,30 @@ class MemoryToolTests(unittest.IsolatedAsyncioTestCase):
             "ada_memory_search", {"bank": "general", "query": "x"}
         )
         self.assertEqual([h["key"] for h in out["hits"]], ["b"])
+
+    async def test_memory_search_writes_search_ledger(self):
+        # ADA-3052 arm 5: every ada_memory_search buffers a record that
+        # flushes to the ops-plane collection ada-ha-memory-search-<inst>.
+        self.runner.mddb.vector_search.return_value = [
+            {"key": "k1", "contentMd": "x", "score": 0.9,
+             "meta": {"status": ["active"]}},
+        ]
+        self.runner.session_id = "sess-ledger"
+        out = await self.runner.execute(
+            "ada_memory_search", {"bank": "general", "query": "ledger probe"})
+        self.assertTrue(out["hits"])
+        await memory_ops._flush_search_ledger(self.runner.mddb, "test")
+        calls = [c for c in self.runner.mddb.add_document.call_args_list
+                 if str(c.kwargs.get("collection") or "").startswith(
+                     "ada-ha-memory-search-")]
+        self.assertTrue(calls)
+        self.assertEqual(calls[-1].kwargs["collection"],
+                         "ada-ha-memory-search-test")
+        content = calls[-1].kwargs["content_md"]
+        self.assertIn("ledger probe", content)
+        self.assertIn("sess-ledger", content)
+        meta = calls[-1].kwargs["meta"]
+        self.assertEqual(meta["kind"], ["search-ledger"])
 
     async def test_remember_dedupes_high_similarity_hit(self):
         # No subject/attribute match, but a near-identical active doc exists
