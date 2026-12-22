@@ -169,10 +169,10 @@ async function connect() {
   setStatus("Connecting…");
   await ensureSession();
   const scheme = location.protocol === "https:" ? "wss" : "ws";
-  const key = getApiKey();
+  // Auth rides the session cookie from ensureSession() — api_key must
+  // not appear in the ws URL (uvicorn logs the handshake query string).
   const url = `${scheme}://${location.host}${basePath()}/ws`
-    + `?name=${encodeURIComponent(guestName)}`
-    + (key ? `&api_key=${encodeURIComponent(key)}` : "");
+    + `?name=${encodeURIComponent(guestName)}`;
   socket = new WebSocket(url);
   socket.binaryType = "arraybuffer";
   socket.onmessage = (m) => {

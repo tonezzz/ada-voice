@@ -872,8 +872,7 @@ class ChatSession:
     async def ensure(self) -> None:
         if self.ws is not None:
             return
-        url = (f"{self.ws_url}?api_key={_key_by_name(self.caller)}"
-               "&channel=line")
+        url = f"{self.ws_url}?channel=line"
         if self.chat_id:
             import urllib.parse
             url += "&chat_id=" + urllib.parse.quote(self.chat_id, safe="")
@@ -881,8 +880,12 @@ class ChatSession:
         # always pin the REST text provider (metered per call, no Live
         # session). The backend also routes channel=line to it directly.
         url += "&mode=text"
-        self.ws = await websockets.connect(
-            url, max_size=8 * 1024 * 1024, ping_interval=20)
+        # x-api-key header, not ?api_key= — query strings land in the
+        # server's uvicorn ws/access log lines (SEC-3013/SEC-2888).
+        from backend.auth import ws_connect
+        self.ws = await ws_connect(
+            url, api_key=_key_by_name(self.caller),
+            max_size=8 * 1024 * 1024, ping_interval=20)
         self._rx_task = asyncio.create_task(self._reader())
 
     async def _reader(self) -> None:

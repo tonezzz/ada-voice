@@ -5,8 +5,11 @@ sending a text turn, and measures per-turn latency to response_completed.
 Usage:
   python3 ws-load.py ws://127.0.0.1:8012/ws --api-key KEY --ramp 1,2,4,8
 """
-import argparse, asyncio, json, statistics, time
-import websockets
+import argparse, asyncio, json, statistics, sys, time
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from backend.auth import ws_connect  # noqa: E402
 
 PROMPTS = [
     "what time is it",
@@ -19,9 +22,10 @@ PROMPTS = [
 async def one_turn(url: str, api_key: str, prompt: str, timeout: float) -> dict:
     t0 = time.monotonic()
     try:
-        sep = "&" if "?" in url else "?"
-        full = f"{url}{sep}api_key={api_key}" if api_key else url
-        async with websockets.connect(full, max_size=8 * 1024 * 1024) as ws:
+        # x-api-key header via auth.ws_connect — ?api_key= in the URL is
+        # written into the server's uvicorn ws/access log lines.
+        async with ws_connect(url, api_key=api_key,
+                              max_size=8 * 1024 * 1024) as ws:
             t_conn = time.monotonic() - t0
             # wait for ready/hello
             ready_at = None

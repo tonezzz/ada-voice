@@ -51,7 +51,14 @@ from backend import auth
 from backend import board_client
 from backend import chaba_memory
 from backend import lane_budget
+from backend import log_redact
 from backend.speaker_id import SpeakerIdentifier, SpeakerSession
+
+# uvicorn logs the full path+query on every request and ws handshake —
+# ?api_key= and /i|/redeem/<token> paths are bearer secrets. Scrub them
+# before they reach journal (SEC-3013/SEC-2888). Import-time install is
+# safe: uvicorn configures logging before importing this app.
+log_redact.install()
 
 # Voiceprint drift tracker — rolling per-speaker identification scores.
 # A sagging mean (illness, mic change, stale prints) trips one ops event

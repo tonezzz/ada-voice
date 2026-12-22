@@ -162,14 +162,14 @@ class AdaChatCard extends HTMLElement {
     this._status("Connecting…");
     await this._ensureSession();
     const scheme = location.protocol === "https:" ? "wss" : "ws";
-    const key = this._apiKey();
     // channel=chat marks this as a text-channel session (like the
     // telegram/line relays): text-chat instructions, no voice stack —
     // and its turns carry the [chat] label in the shared voice+chat
-    // history so Ada's voice sessions can read them.
+    // history so Ada's voice sessions can read them. Auth rides the
+    // session cookie from _ensureSession() — api_key stays out of the
+    // ws URL (uvicorn logs the handshake query string).
     const url = `${scheme}://${location.host}${this._apiBase()}/ws`
-      + `?device_id=${encodeURIComponent(this._deviceId())}&channel=chat`
-      + (key ? `&api_key=${encodeURIComponent(key)}` : "");
+      + `?device_id=${encodeURIComponent(this._deviceId())}&channel=chat`;
     const ws = new WebSocket(url);
     this._ws = ws;
     ws.binaryType = "arraybuffer";

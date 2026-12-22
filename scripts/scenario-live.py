@@ -229,6 +229,7 @@ import websockets
 import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from backend.auth import ws_connect  # noqa: E402
 from backend.mddb_planes import plane_base_for  # noqa: E402
 
 # Tool families for @-expansion in calls_any / calls / no_calls_except.
@@ -1797,9 +1798,8 @@ async def main() -> int:
 
     url = args.url or os.environ.get("ADA_LIVE_URL") or "ws://127.0.0.1:8002/ws"
     api_key = args.api_key or os.environ.get("ADA_API_KEY") or ""
-    if api_key:
-        sep = "&" if "?" in url else "?"
-        url = f"{url}{sep}api_key={api_key}"
+    # api_key rides the x-api-key header on the ws handshake (auth.ws_connect)
+    # — never in the URL query, which uvicorn logs into the journal.
     if args.text:
         sep = "&" if "?" in url else "?"
         url = f"{url}{sep}mode=text"
@@ -1842,8 +1842,8 @@ async def main() -> int:
     my_session: list[str] = [""]
 
     async def connect(target: str) -> Any:
-        ws = await websockets.connect(target, max_size=8 * 1024 * 1024,
-                                      open_timeout=15)
+        ws = await ws_connect(target, api_key=api_key,
+                              max_size=8 * 1024 * 1024, open_timeout=15)
         # Total deadline on the ready-wait: a socket that stays chatty but
         # never sends 'ready' would otherwise loop forever and look like a
         # hang to the harness (found auditing the casting-suite stall).
