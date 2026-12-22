@@ -4115,9 +4115,27 @@ class GeminiLiveProvider(RealtimeProvider):
             if top >= self._recall_gate_score:
                 self._strong_hit_at = time.monotonic()
 
+    @staticmethod
+    def _bank_hint(desc: Any, max_chars: int = 48) -> str:
+        """First clause of a bank description, word-boundary truncated —
+        the one-liner that lets the model route without a blind search
+        (ADA-3052 arm 4)."""
+        text = str(desc or "").strip()
+        if not text:
+            return ""
+        cut = text.find(". ")
+        if 0 < cut <= max_chars:
+            text = text[:cut]
+        if len(text) > max_chars:
+            text = text[:max_chars].rsplit(" ", 1)[0].rstrip(",;:")
+        return text
+
     def _memory_bank_names(self) -> tuple[str, str]:
         """Comma-joined bank names visible to this instance, for tool
-        descriptions — read tools get all banks, write tools only writable."""
+        descriptions — read tools get all banks, write tools only
+        writable. Entries carry a short 'name (hint)' annotation when the
+        registry has a description (ADA-3052 arm 4: better bank routing,
+        fewer exploratory searches)."""
         try:
             banks = (
                 self.tool_runner.banks.banks()
@@ -4126,11 +4144,18 @@ class GeminiLiveProvider(RealtimeProvider):
             )
         except Exception:
             banks = {}
-        all_names = ", ".join(sorted(banks)) or "none configured"
+
+        def _label(name: str, bank: Any) -> str:
+            hint = self._bank_hint(getattr(bank, "description", ""))
+            return f"{name} ({hint})" if hint else name
+
+        all_names = ", ".join(
+            sorted(_label(n, b) for n, b in banks.items())
+        ) or "none configured"
         writable = (
             ", ".join(
                 sorted(
-                    n
+                    _label(n, b)
                     for n, b in banks.items()
                     if b.writable and not b.prompt_hidden
                 )
