@@ -2770,8 +2770,10 @@ async def call_tool(request: Request) -> dict:
     caller = auth.caller_name(request) or "anonymous"
     tool_runner.session_caller_name = auth.caller_name(request)
     logger.info("tool call: %s args=%r client=%s caller=%s", name, args, client_ip, caller)
+    t_call = time.monotonic()
     try:
         output = await tool_runner.execute(name, args)
+        duration_ms = round((time.monotonic() - t_call) * 1000)
         # Uniform result contract: the tool's own outcome is a
         # {ok: bool, ...} dict; gate denials still raise below.
         status = "ok"
@@ -2779,13 +2781,18 @@ async def call_tool(request: Request) -> dict:
             status = (
                 "denied" if (output.get("error_type") == "PermissionError"
                              or output.get("needs_confirm")) else "error")
-        return {"tool": name, "status": status, "output": output}
+        return {"tool": name, "status": status, "duration_ms": duration_ms,
+                "output": output}
     except PermissionError as exc:
         logger.warning("tool %s denied client=%s: %s", name, client_ip, exc)
-        return {"tool": name, "status": "denied", "error": str(exc)}
+        return {"tool": name, "status": "denied",
+                "duration_ms": round((time.monotonic() - t_call) * 1000),
+                "error": str(exc)}
     except Exception as exc:
         logger.warning("tool %s failed: %s", name, exc)
-        return {"tool": name, "status": "error", "error": str(exc)}
+        return {"tool": name, "status": "error",
+                "duration_ms": round((time.monotonic() - t_call) * 1000),
+                "error": str(exc)}
 
 
 # -- Webchat channel (boards WP widget, card webchat-lane-boards) -----------
