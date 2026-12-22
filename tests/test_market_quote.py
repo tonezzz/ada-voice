@@ -161,6 +161,15 @@ class FxTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(out["error"])
 
 
+class _FixtureToday(date):
+    """Freeze date.today() at the THAI_GOLD_OK fixture date (21/12/2569 BE)
+    so age_days/stale stay deterministic regardless of run date."""
+
+    @classmethod
+    def today(cls):
+        return cls(2026, 12, 21)
+
+
 class GoldTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_gold_returns_thai_and_spot(self):
@@ -168,7 +177,8 @@ class GoldTest(unittest.IsolatedAsyncioTestCase):
         client = FakeClient({
             "thai-gold-api": FakeResp(200, THAI_GOLD_OK),
             "GC=F": FakeResp(200, GOLD_SPOT)})
-        with patch.object(market.httpx, "AsyncClient", return_value=client):
+        with patch.object(market.httpx, "AsyncClient", return_value=client), \
+                patch.object(market, "date", _FixtureToday):
             out = await market.run(_runner(), kind="gold")
         self.assertTrue(out["ok"])
         labels = {q["label"]: q for q in out["quotes"]}
