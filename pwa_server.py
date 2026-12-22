@@ -1554,7 +1554,17 @@ async def voice_socket(ws: WebSocket) -> None:
                         # HER OWN greeting audio as KK (0.68, auto-learned!).
                         prov_active = getattr(
                             provider_ref[0], "_response_active", False)
-                        if prov_active:
+                        # Also suppress while assistant audio may still be
+                        # draining through the client's playback buffer —
+                        # response_active drops at response_completed but
+                        # the phone/speaker keeps playing queued PCM, and
+                        # that bleed was auto-learned into 'kk' at 0.90 on
+                        # 2026-12-22 (chaba-phone, no AEC on mic path).
+                        drain_tail = float(os.environ.get(
+                            "ADA_SPEAKER_FEED_DRAIN_S", "2.0"))
+                        audio_draining = time.monotonic() - speech_state.get(
+                            "last_audio_sent_at", 0) < drain_tail
+                        if prov_active or audio_draining:
                             speech_state["tts_active_at"] = time.monotonic()
                         elif time.monotonic() - speech_state.get(
                                 "tts_active_at", 0) > 0.6:
@@ -1770,6 +1780,10 @@ async def voice_socket(ws: WebSocket) -> None:
                     speech_state["pending_at"] = None  # audible reply arrived
                     if not suppressing:
                         await ws.send_bytes(event.data["pcm16"])
+                        # Stamp last-send so the speaker-id feed gate can
+                        # cover client playback-buffer drain, not just the
+                        # provider's response_active window.
+                        speech_state["last_audio_sent_at"] = time.monotonic()
                 elif event.type == "barge_noise":
                     # Barge-in classified as noise — it never entered the
                     # transcript; tell Ada to resume the interrupted reply.
