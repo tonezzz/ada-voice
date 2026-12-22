@@ -341,3 +341,11 @@ body.hardware-open #idle-face { opacity: .32; }
 #gesture-status { position: fixed; z-index: 74; top: 24px; left: 28px; padding: 10px 16px; border: 1px solid rgba(23,223,255,.55); border-radius: 999px; color: #d9fcff; background: rgba(1,22,31,.9); box-shadow: 0 0 22px rgba(23,223,255,.18); font: 650 13px/1 system-ui,sans-serif; letter-spacing: .04em; opacity: 0; transform: translateY(-10px); transition: opacity 200ms ease,transform 200ms ease; pointer-events: none; }
 #gesture-status.show { opacity: 1; transform: translateY(0); }
 #settings-panel #gesture-toggle[aria-pressed="true"] { border-color: #17dfff; color: #eaffff; box-shadow: inset 0 0 14px rgba(23,223,255,.16); }
+
+/* Portrait/vertical layout — the face art is ~1.67:1 so portrait fit is
+   width-bound; narrowing the element shrinks the rendered face while the
+   grid keeps it centered between the toolbar and the transcript log. */
+@media (orientation: portrait) {
+  #idle-face { width: 78%; max-width: 100%; }
+  #face-stage { align-items: center; }
+}

@@ -23,7 +23,7 @@
           }
         }).catch(function () {});
     </script>
-    <link rel="stylesheet" href="static/style.css">
+    <link rel="stylesheet" href="static/style.css?v=20261222-portrait">
     <style>
       #pwa-ui { position: fixed; inset: 0; display: grid; grid-template-rows: auto 1fr auto; gap: 12px; padding: env(safe-area-inset-top) 20px env(safe-area-inset-bottom); pointer-events: none; z-index: 100; }
       #pwa-ui > * { pointer-events: auto; }
@@ -36,6 +36,14 @@
       #pwa-log .machine-voice-play { min-height: 26px; margin-right: 7px; padding: 1px 9px; border: 1px solid #0d4a63; border-radius: 7px; background: rgba(5,35,48,.9); color: #aef8ff; font: 12px system-ui, sans-serif; cursor: pointer; vertical-align: 1px; }
       .pwa-button { min-height: 48px; padding: 12px 20px; border: 1px solid #087ef2; border-radius: 9px; color: #aef8ff; background: rgba(5,35,48,.9); font: 600 18px system-ui, sans-serif; }
       .pwa-button:disabled { opacity: .4; }
+      @media (orientation: portrait) {
+        #pwa-ui { grid-template-rows: auto auto minmax(0,1fr) auto; }
+        #pwa-toolbar { justify-self: stretch; flex-wrap: nowrap; overflow-x: auto; gap: 8px; padding-bottom: 2px; scrollbar-width: none; }
+        #pwa-toolbar::-webkit-scrollbar { display: none; }
+        #pwa-toolbar .pwa-button { flex: 0 0 auto; min-height: 44px; padding: 8px 13px; font-size: 15px; white-space: nowrap; }
+        #pwa-status { font-size: 15px; }
+        #pwa-log { max-height: 20vh; font-size: 14px; }
+      }
       #lock-toggle { border-color: #2a6a55; }
       #lock-toggle.locked { border-color: #f2a008; color: #ffd97a; }
       #unlock-overlay { position: fixed; inset: 0; display: grid; place-items: center; background: rgba(0,8,12,.92); z-index: 200; }

@@ -3408,7 +3408,7 @@ async def pwa_manifest() -> dict:
         "display": "standalone",
         "background_color": "#000000",
         "theme_color": "#000000",
-        "orientation": "landscape",
+        "orientation": "any",
         "icons": _pwa_icons(),
     }
 
