@@ -522,7 +522,12 @@ class MemoryMixin:
             "search_mode": out_meta.get("search_mode"),
             "fts_first_confident": out_meta.get("fts_first_confident"),
             "vector_leg": out_meta.get("vector_leg"),
-            "top": [{"bank": h.get("bank"), "key": h.get("key"),
+            # named-bank hits omit "bank" (implied by the query) — fill it
+            # so per-bank analytics don't see nulls on single-bank calls.
+            "top": [{"bank": h.get("bank") or (
+                        bank if (scope_s == "banks"
+                                 and "," not in str(bank)) else None),
+                     "key": h.get("key"),
                      "score": h.get("score")} for h in hits[:3]],
             "router": ({"choice": verdict.get("choice"),
                         "confidence": verdict.get("confidence"),
