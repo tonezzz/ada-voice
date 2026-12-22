@@ -547,6 +547,23 @@ def _cms_plane_open(mddb: Any, collection: str) -> bool:
         return False
 
 
+def _collection_plane(collection: str) -> str:
+    """Home-plane name for a collection — 'leader' (memory :11023),
+    'cms' (:11027), 'ops' (:11025), 'logs' (:11026). Mirrors
+    mddb_planes.plane_base_for without resolving URLs, so degraded
+    results can name WHICH store failed, not just that one did
+    (MEM-2986)."""
+    from backend.mddb_planes import (
+        is_cms_collection, is_logs_collection, is_ops_collection)
+    if is_logs_collection(collection):
+        return "logs"
+    if is_ops_collection(collection):
+        return "ops"
+    if is_cms_collection(collection):
+        return "cms"
+    return "leader"
+
+
 def _check_bank_allowed(
     registry: MemoryBankRegistry, bank: str, person_entity: str | None
 ) -> None:
@@ -823,6 +840,15 @@ async def memory_search(
             "hits": hits,
             "degraded": degraded,
         }
+        if degraded:
+            # MEM-2986: name the failing banks + planes so the model (and
+            # transcript audits) can say "CMS plane is down" instead of a
+            # generic timeout. Only present on degraded results — a
+            # healthy search shouldn't pay the payload.
+            deg = [(b, d) for b, (d, dg, _e) in zip(banks, results) if dg]
+            out["degraded_banks"] = sorted(b.name for b, _d in deg)
+            out["degraded_planes"] = sorted({
+                _collection_plane(b.mddb_collection) for b, _d in deg})
         if cms_skipped:
             out["cms_plane_skipped"] = True
             out["cms_plane_skipped_banks"] = cms_skipped
@@ -858,6 +884,9 @@ async def memory_search(
             "hits": [],
             "degraded": True,
             "cms_plane_skipped": True,
+            "plane": "cms",
+            "degraded_banks": [b.name],
+            "degraded_planes": ["cms"],
         }
     try:
         docs, degraded, elapsed = await _timed_bank_docs(
@@ -891,12 +920,17 @@ async def memory_search(
             mddb, [b], q, limit=limit,
             include_inactive=include_inactive,
             person_entity=person_entity, instance=registry.instance)
-    return {
+    out = {
         "bank": b.name,
         "count": len(hits),
         "hits": hits,
         "degraded": degraded,
+        "plane": _collection_plane(b.mddb_collection),
     }
+    if degraded:
+        out["degraded_banks"] = [b.name]
+        out["degraded_planes"] = [out["plane"]]
+    return out
 
 
 async def record_use(
