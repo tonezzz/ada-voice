@@ -1,0 +1,2267 @@
+{
+  "at": "2026-12-22T06:50:56+00:00",
+  "config": {
+    "limit": 10,
+    "threshold": 0.45,
+    "arm": "hybrid",
+    "vector_params": null,
+    "identity": "person.tony",
+    "instance": "tony",
+    "banks": 25,
+    "split": "all",
+    "cases_file": "/home/tony/CascadeProjects/ada-voice/tests/bench/memory_recall_cases.yml"
+  },
+  "summary": {
+    "n": 58,
+    "n_pos": 52,
+    "n_none": 6,
+    "recall@1": 0.731,
+    "recall@3": 0.846,
+    "recall@5": 0.904,
+    "recall@10": 0.942,
+    "mrr": 0.8,
+    "routing_acc@5": 0.25,
+    "false_positive_rate": 0.0,
+    "latency_p50_ms": 2714,
+    "latency_p95_ms": 18092,
+    "by_split": {
+      "tune": {
+        "n": 28,
+        "recall@5": 0.929,
+        "mrr": 0.833
+      },
+      "holdout": {
+        "n": 24,
+        "recall@5": 0.875,
+        "mrr": 0.761
+      }
+    }
+  },
+  "results": [
+    {
+      "id": "gate-remote",
+      "q": "where is the gate remote kept",
+      "split": "tune",
+      "domain": "home",
+      "rank": 1,
+      "bank_rank": null,
+      "expect_none": false,
+      "false_positive": false,
+      "n_hits": 10,
+      "degraded": false,
+      "latency_ms": 2899,
+      "top": [
+        {
+          "key": "note/gate-remote-location",
+          "bank": "note",
+          "score": 0.033
+        },
+        {
+          "key": "general/rika-rk600-rikacloud-access",
+          "bank": "general",
+          "score": 0.032
+        },
+        {
+          "key": "general/note",
+          "bank": "general",
+          "score": 0.016
+        },
+        {
+          "key": "extract-2026-09-28-21e83b131b-1",
+          "bank": "general",
+          "score": 0.016
+        },
+        {
+          "key": "gate-control",
+          "bank": "home",
+          "score": 0.016
+        }
+      ]
+    },
+    {
+      "id": "ada-public-server-plan",
+      "q": "plan for moving ada to a public server",
+      "split": "tune",
+      "domain": "projects",
+      "rank": 1,
+      "bank_rank": null,
+      "expect_none": false,
+      "false_positive": false,
+      "n_hits": 10,
+      "degraded": false,
+      "latency_ms": 2687,
+      "top": [
+        {
+          "key": "tony-projects/public-host-plan",
+          "bank": "tony-projects",
+          "score": 0.032
+        },
+        {
+          "key": "extract-2026-09-23-7988ea7e5e-0",
+          "bank": "tony-projects",
+          "score": 0.032
+        },
+        {
+          "key": "public-host-review",
+          "bank": "tony-projects",
+          "score": 0.032
+        },
+        {
+          "key": "tony-projects/lab-stack-review-comparison",
+          "bank": "tony-projects",
+          "score": 0.031
+        },
+        {
+          "key": "tony-projects/test-stack-plan",
+          "bank": "tony-projects",
+          "score": 0.031
+        }
+      ]
+    },
+    {
+      "id": "knowledge-circle",
+      "q": "how does the knowledge circle review work",
+      "split": "tune",
+      "domain": "projects",
+      "rank": 1,
+      "bank_rank": null,
+      "expect_none": false,
+      "false_positive": false,
+      "n_hits": 9,
+      "degraded": false,
+      "latency_ms": 2653,
+      "top": [
+        {
+          "key": "tony-projects/knowledge-circle",
+          "bank": "tony-projects",
+          "score": 0.033
+        },
+        {
+          "key": "tony-projects/lab-stack-review-comparison",
+          "bank": "tony-projects",
+          "score": 0.031
+        },
+        {
+          "key": "tony-projects/lab-stack-review",
+          "bank": "tony-projects",
+          "score": 0.016
+        },
+        {
+          "key": "extract-2026-09-23-deff544d37-0",
+          "bank": "tony-projects",
+          "score": 0.016
+        },
+        {
+          "key": "extract-2026-09-28-2d6e54259e-1",
+          "bank": "tony-projects",
+          "score": 0.016
+        }
+      ]
+    },
+    {
+      "id": "mouse-stuttering",
+      "q": "mouse stuttering fix",
+      "split": "tune",
+      "domain": "projects",
+      "rank": 1,
+      "bank_rank": null,
+      "expect_none": false,
+      "false_positive": false,
+      "n_hits": 5,
+      "degraded": false,
+      "latency_ms": 2661,
+      "top": [
+        {
+          "key": "tony-projects/tony-omen-mouse-stuttering",
+          "bank": "tony-projects",
+          "score": 0.033
+        },
+        {
+          "key": "tony-projects/public-host-plan",
+          "bank": "tony-projects",
+          "score": 0.032
+        },
+        {
+          "key": "extract-2026-09-23-deff544d37-2",
+          "bank": "tony-projects",
+          "score": 0.016
+        },
+        {
+          "key": "extract-2026-09-24-02ac50927a-0",
+          "bank": "tony-projects",
+          "score": 0.016
+        },
+        {
+          "key": "tony-projects/knowledge-circle",
+          "bank": "tony-projects",
+          "score": 0.016
+        }
+      ]
+    },
+    {
+      "id": "google-home-podman",
+      "q": "google home mcp in podman",
+      "split": "tune",
+      "domain": "devin",
+      "rank": 1,
+      "bank_rank": null,
+      "expect_none": false,
+      "false_positive": false,
+      "n_hits": 10,
+      "degraded": false,
+      "latency_ms": 2836,
+      "top": [
+        {
+          "key": "devin-session/just-abacus",
+          "bank": "devin",
+          "score": 0.016
+        },
+        {
+          "key": "devin-session/quasar-twig",
+          "bank": "devin",
+          "score": 0.016
+        },
+        {
+          "key": "devin/dad389403cb64708",
+          "bank": "devin",
+          "score": 0.016
+        },
+        {
+          "key": "devin/eb979b366614429f",
+          "bank": "devin",
+          "score": 0.016
+        },
+        {
+          "key": "devin/fe55acfc6a8646c2",
+          "bank": "devin",
+          "score": 0.016
+        }
+      ]
+    },
+    {
+      "id": "facebook-captcha",
+      "q": "facebook login kept looping captcha",
+      "split": "tune",
+      "domain": "general",
+      "rank": 1,
+      "bank_rank": null,
+      "expect_none": false,
+      "false_positive": false,
+      "n_hits": 10,
+      "degraded": false,
+      "latency_ms": 3144,
+      "top": [
+        {
+          "key": "facebook-login-checkpoint-2026-09",
+          "bank": "general",
+          "score": 0.032
+        },
+        {
+          "key": "general/facebook-login-checkpoint-2026-09",
+          "bank": "general",
+          "score": 0.032
+        },
+        {
+          "key": "extract-2026-09-29-7b29519f4c-0",
+          "bank": "general",
+          "score": 0.03
+        },
+        {
+          "key": "extract-2026-09-21-a41866e664-0",
+          "bank": "general",
+          "score": 0.016
+        },
+        {
+          "key": "note/gate-remote-location",
+          "bank": "note",
+          "score": 0.016
+        }
+      ]
+    },
+    {
+      "id": "mddb-ops-port",
+      "q": "which mddb port serves the ops telemetry plane",
+      "split": "tune",
+      "domain": "kb",
+      "rank": 1,
+      "bank_rank": null,
+      "expect_none": false,
+      "false_positive": false,
+      "n_hits": 10,
+      "degraded": false,
+      "latency_ms": 322,
+      "top": [
+        {
+          "key": "mddb-ops-split.md",
+          "bank": "kb-features",
+          "score": 0.033
+        },
+        {
+          "key": "mddb-user-guide-interfaces.md",
+          "bank": "kb-operations",
+          "score": 0.033
+        },
+        {
+          "key": "mddb-user-guide-overview.md",
+          "bank": "kb-operations",
+          "score": 0.032
+        },
+        {
+          "key": "mddb-user-guide-usage.md",
+          "bank": "kb-operations",
+          "score": 0.032
+        },
+        {
+          "key": "documentation-search-config.md",
+          "bank": "kb-operations",
+          "score": 0.031
+        }
+      ]
+    },
+    {
+      "id": "anker-737",
+      "q": "anker 737 power bank",
+      "split": "tune",
+      "domain": "purchase",
+      "rank": 2,
+      "bank_rank": null,
+      "expect_none": false,
+      "false_positive": false,
+      "n_hits": 6,
+      "degraded": false,
+      "latency_ms": 2657,
+      "top": [
+        {
+          "key": "check/20260921-044320-anker-737-power-bank",
+          "bank": "purchase",
+          "score": 0.033
+        },
+        {
+          "key": "check/20260921-044000-anker-737-power-bank",
+          "bank": "purchase",
+          "score": 0.033
+        },
+        {
+          "key": "extract-2026-09-24-5a6bf44eca-0",
+          "bank": "purchase",
+          "score": 0.016
+        },
+        {
+          "key": "criteria/warranty",
+          "bank": "purchase",
+          "score": 0.016
+        },
+        {
+          "key": "check/20260924-093705-usb-hub-with-per",
+          "bank": "purchase",
+          "score": 0.015
+        }
+      ]
+    },
+    {
+      "id": "voice-memory-banks",
+      "q": "voice assistant memory banks",
+      "split": "tune",
+      "domain": "kb",
+      "rank": 1,
+      "bank_rank": null,
+      "expect_none": false,
+      "false_positive": false,
+      "n_hits": 10,
+      "degraded": false,
+      "latency_ms": 98,
+      "top": [
+        {
+          "key": "jev-weaviate-architecture-assessment.md",
+          "bank": "kb-system",
+          "score": 0.033
+        },
+        {
+          "key": "gesture-ui-options.md",
+          "bank": "kb-system",
+          "score": 0.032
+        },
+        {
+          "key": "ssot-documentation-standards.md",
+          "bank": "kb-system",
+          "score": 0.031
+        },
+        {
+          "key": "devin-to-ada-task-requests.md",
+          "bank": "kb-features",
+          "score": 0.031
+        },
+        {
+          "key": "ada-recall-architecture.md",
+          "bank": "kb-features",
+          "score": 0.031
+        }
+      ]
+    },
+    {
+      "id": "obsidian-vault-graph",
+      "q": "obsidian vault graph",
+      "split": "tune",
+      "domain": "projects",
+      "rank": 1,
+      "bank_rank": null,
+      "expect_none": false,
+      "false_positive": false,
+      "n_hits": 10,
+      "degraded": false,
+      "latency_ms": 2824,
+      "top": [
+        {
+          "key": "tony-projects/public-host-plan",
+          "bank": "tony-projects",
+          "score": 0.033
+        },
+        {
+          "key": "restore-runbook.md",
+          "bank": "kb-features",
+          "score": 0.033
+        },
+        {
+          "key": "new-host-onboarding.md",
+          "bank": "kb-features",
+          "score": 0.03
+        },
+        {
+          "key": "gold-trading-ylg.md",
+          "bank": "kb-features",
+          "score": 0.03
+        },
+        {
+          "key": "devin-session/young-feverfew",
+          "bank": "devin",
+          "score": 0.029
+        }
+      ]
+    },
+    {
+      "id": "devin-restart-crash",
+      "q": "restart devin desktop after a crash",
+      "split": "tune",
+      "domain": "devin",
+      "rank": 8,
+      "bank_rank": null,
+      "expect_none": false,
+      "false_positive": false,
+      "n_hits": 10,
+      "degraded": false,
+      "latency_ms": 2806,
+      "top": [
+        {
+          "key": "extract-2026-09-23-e63dd32b04-0",
+          "bank": "devin-handoff",
+          "score": 0.033
+        },
+        {
+          "key": "extract-2026-09-24-c53d93f9e0-1",
+          "bank": "devin-handoff",
+          "score": 0.031
+        },
+        {
+          "key": "extract-2026-09-23-fb5912b6a8-1",
+          "bank": "devin-handoff",
+          "score": 0.031
+        },
+        {
+          "key": "extract-2026-09-23-e63dd32b04-1",
+          "bank": "devin-handoff",
+          "score": 0.031
+        },
+        {
+          "key": "extract-2026-09-23-a3d2d88609-1",
+          "bank": "devin-handoff",
+          "score": 0.031
+        }
+      ]
+    },
+    {
+      "id": "backup-runbook",
+      "q": "backup operations runbook",
+      "split": "tune",
+      "domain": "ops",
+      "rank": 1,
+      "bank_rank": null,
+      "expect_none": false,
+      "false_positive": false,
+      "n_hits": 10,
+      "degraded": false,
+      "latency_ms": 85,
+      "top": [
+        {
+          "key": "runbooks/backup-system-operations.md",
+          "bank": "chaba-docs",
+          "score": 0.033
+        },
+        {
+          "key": "runbooks/deployment-operations.md",
+          "bank": "chaba-docs",
+          "score": 0.033
+        },
+        {
+          "key": "documentation-disaster-backup.md",
+          "bank": "kb-operations",
+          "score": 0.032
+        },
+        {
+          "key": "runbooks/database-optimization-operations.md",
+          "bank": "chaba-docs",
+          "score": 0.032
+        },
+        {
+          "key": "documentation-disaster-recovery-procedures.md",
+          "bank": "kb-operations",
+          "score": 0.031
+        }
+      ]
+    },
+    {
+      "id": "skip-ha-lights",
+      "q": "turn off the living room lights",
+      "split": "tune",
+      "domain": "general",
+      "rank": null,
+      "bank_rank": null,
+      "expect_none": true,
+      "false_positive": false,
+      "n_hits": 10,
+      "degraded": true,
+      "latency_ms": 21435,
+      "top": [
+        {
+          "key": "playlive-screen-timeout-dpms-troubleshooting.md",
+          "bank": "kb-operations",
+          "score": 0.033
+        },
+        {
+          "key": "gesture-ui-options.md",
+          "bank": "kb-system",
+          "score": 0.033
+        },
+        {
+          "key": "extract-2026-10-01-060ad7ba7a-1",
+          "bank": "personal",
+          "score": 0.032
+        },
+        {
+          "key": "llm-credit-outage.md",
+          "bank": "kb-features",
+          "score": 0.032
+        },
+        {
+          "key": "jev-weaviate-architecture-assessment.md",
+          "bank": "kb-system",
+          "score": 0.032
+        }
+      ]
+    },
+    {
+      "id": "skip-time",
+      "q": "what time is it",
+      "split": "tune",
+      "domain": "general",
+      "rank": null,
+      "bank_rank": null,
+      "expect_none": true,
+      "false_positive": false,
+      "n_hits": 10,
+      "degraded": true,
+      "latency_ms": 26346,
+      "top": [
+        {
+          "key": "point-in-time-backtest.md",
+          "bank": "kb-features",
+          "score": 0.033
+        },
+        {
+          "key": "thailand-timezone-standard.md",
+          "bank": "kb-operations",
+          "score": 0.033
+        },
+        {
+          "key": "carplay-simulation-testing.md",
+          "bank": "kb-system",
+          "score": 0.032
+        },
+        {
+          "key": "assessments/gpu-embedding/archived/gpu-embedding-gap-analysis.md",
+          "bank": "chaba-docs",
+          "score": 0.031
+        },
+        {
+          "key": "assessments/gpu-embedding/archived/gpu-sharing-analysis.md",
+          "bank": "chaba-docs",
+          "score": 0.031
+        }
+      ]
+    },
+    {
+      "id": "skip-joke",
+      "q": "tell me a joke",
+      "split": "tune",
+      "domain": "general",
+      "rank": null,
+      "bank_rank": null,
+      "expect_none": true,
+      "false_positive": false,
+      "n_hits": 10,
+      "degraded": true,
+      "latency_ms": 13627,
+      "top": [
+        {
+          "key": "my-words",
+          "bank": "cms",
+          "score": 0.059
+        },
+        {
+          "key": "assessments/ada-memory-architecture-assessment.md",
+          "bank": "chaba-docs",
+          "score": 0.033
+        },
+        {
+          "key": "devin-to-ada-task-requests.md",
+          "bank": "kb-features",
+          "score": 0.031
+        },
+        {
+          "key": "ada-tools-commands.md",
+          "bank": "kb-features",
+          "score": 0.031
+        },
+        {
+          "key": "task-android-box-wifi-mcp-2026-06-25.md",
+          "bank": "kb-operations",
+          "score": 0.03
+        }
+      ]
+    },
+    {
+      "id": "skip-temp",
+      "q": "\u0e2d\u0e38\u0e13\u0e2b\u0e20\u0e39\u0e21\u0e34\u0e15\u0e2d\u0e19\u0e19\u0e35\u0e49\u0e40\u0e17\u0e48\u0e32\u0e44\u0e2b\u0e23\u0e48",
+      "split": "tune",
+      "domain": "general",
+      "rank": null,
+      "bank_rank": null,
+      "expect_none": true,
+      "false_positive": false,
+      "n_hits": 10,
+      "degraded": true,
+      "latency_ms": 10737,
+      "top": [
+        {
+          "key": "voice-clone-record",
+          "bank": "cms",
+          "score": 0.033
+        },
+        {
+          "key": "personal/10-11",
+          "bank": "personal",
+          "score": 0.03
+        },
+        {
+          "key": "flood-hub-assessment",
+          "bank": "cms",
+          "score": 0.028
+        },
+        {
+          "key": "extract-2026-09-23-a3d2d88609-1",
+          "bank": "devin-handoff",
+          "score": 0.016
+        },
+        {
+          "key": "general/house-f49",
+          "bank": "general",
+          "score": 0.016
+        }
+      ]
+    },
+    {
+      "id": "skip-timer",
+      "q": "set a timer for 10 minutes",
+      "split": "holdout",
+      "domain": "general",
+      "rank": null,
+      "bank_rank": null,
+      "expect_none": true,
+      "false_positive": false,
+      "n_hits": 10,
+      "degraded": true,
+      "latency_ms": 10691,
+      "top": [
+        {
+          "key": "kanban-brief",
+          "bank": "cms",
+          "score": 0.053
+        },
+        {
+          "key": "runbooks/backup-system-operations.md",
+          "bank": "chaba-docs",
+          "score": 0.033
+        },
+        {
+          "key": "yomi-systemd.md",
+          "bank": "kb-operations",
+          "score": 0.033
+        },
+        {
+          "key": "extract-2026-10-01-45674731bb-1",
+          "bank": "general",
+          "score": 0.033
+        },
+        {
+          "key": "gesture-ui-options.md",
+          "bank": "kb-system",
+          "score": 0.033
+        }
+      ]
+    },
+    {
+      "id": "skip-pizza",
+      "q": "order a pizza for dinner",
+      "split": "holdout",
+      "domain": "general",
+      "rank": null,
+      "bank_rank": null,
+      "expect_none": true,
+      "false_positive": false,
+      "n_hits": 10,
+      "degraded": true,
+      "latency_ms": 13314,
+      "top": [
+        {
+          "key": "my-words",
+          "bank": "cms",
+          "score": 0.053
+        },
+        {
+          "key": "media-635978122876944797-extract",
+          "bank": "cms",
+          "score": 0.033
+        },
+        {
+          "key": "assessments/ada-memory-architecture-assessment.md",
+          "bank": "chaba-docs",
+          "score": 0.032
+        },
+        {
+          "key": "assessments/gpu-embedding/archived/gpu-embedding-revised-plan.md",
+          "bank": "chaba-docs",
+          "score": 0.032
+        },
+        {
+          "key": "assessments/gpu-embedding/archived/gpu-embedding-action-plan.md",
+          "bank": "chaba-docs",
+          "score": 0.031
+        }
+      ]
+    },
+    {
+      "id": "kk-identity",
+      "q": "who is KK",
+      "split": "tune",
+      "domain": "people",
+      "rank": 4,
+      "bank_rank": null,
+      "expect_none": false,
+      "false_positive": false,
+      "n_hits": 10,
+      "degraded": false,
+      "latency_ms": 2967,
+      "top": [
+        {
+          "key": "extract-2026-10-04-36a26c8201-0",
+          "bank": "people",
+          "score": 0.033
+        },
+        {
+          "key": "personal/kk-preferences",
+          "bank": "personal",
+          "score": 0.033
+        },
+        {
+          "key": "personal/kk",
+          "bank": "personal",
+          "score": 0.033
+        },
+        {
+          "key": "people/kk",
+          "bank": "personal-kk",
+          "score": 0.033
+        },
+        {
+          "key": "personal-kk/people-kk",
+          "bank": "personal-kk",
+          "score": 0.033
+        }
+      ]
+    },
+    {
+      "id": "noble-park-manager",
+      "q": "who is the new manager of Noble Park zone A",
+      "split": "tune",
+      "domain": "people",
+      "rank": 5,
+      "bank_rank": null,
+      "expect_none": false,
+      "false_positive": false,
+      "n_hits": 10,
+      "degraded": false,
+      "latency_ms": 7931,
+      "top": [
+        {
+          "key": "extract-2026-09-30-ace9c48e05-0",
+          "bank": "general",
+          "score": 0.032
+        },
+        {
+          "key": "extract-2026-09-23-2ae29cd233-0",
+          "bank": "people",
+          "score": 0.016
+        },
+        {
+          "key": "extract-2026-09-30-4daa4b4bf1-0",
+          "bank": "general",
+          "score": 0.016
+        },
+        {
+          "key": "distill/2026-09-24-tony-agreed-for-ada-to-generate",
+          "bank": "general",
+          "score": 0.016
+        },
+        {
+          "key": "extract-2026-09-21-9a8a4eb86d-0",
+          "bank": "general",
+          "score": 0.016
+        }
+      ]
+    },
+    {
+      "id": "neighbor-a28",
+      "q": "who lives in unit A28 zone A",
+      "split": "holdout",
+      "domain": "people",
+      "rank": 2,
+      "bank_rank": null,
+      "expect_none": false,
+      "false_positive": false,
+      "n_hits": 2,
+      "degraded": false,
+      "latency_ms": 10472,
+      "top": [
+        {
+          "key": "extract-2026-10-03-bb4095cd93-0",
+          "bank": "people",
+          "score": 0.016
+        },
+        {
+          "key": "extract-2026-09-23-2ae29cd233-0",
+          "bank": "people",
+          "score": 0.016
+        }
+      ]
+    },
+    {
+      "id": "kk-voice-profile",
+      "q": "KK voice profile re-registered",
+      "split": "holdout",
+      "domain": "people",
+      "rank": 1,
+      "bank_rank": null,
+      "expect_none": false,
+      "false_positive": false,
+      "n_hits": 8,
+      "degraded": false,
+      "latency_ms": 10951,
+      "top": [
+        {
+          "key": "people/kk-voice-profile",
+          "bank": "people",
+          "score": 0.033
+        },
+        {
+          "key": "extract-2026-10-03-f95307915a-0",
+          "bank": "people",
+          "score": 0.032
+        },
+        {
+          "key": "extract-2026-10-04-36a26c8201-0",
+          "bank": "people",
+          "score": 0.031
+        },
+        {
+          "key": "people/tony-voice-profile",
+          "bank": "people",
+          "score": 0.031
+        },
+        {
+          "key": "people/note",
+          "bank": "people",
+          "score": 0.03
+        }
+      ]
+    },
+    {
+      "id": "ugreen-charger-verdict",
+      "q": "should I buy the UGREEN 65W GaN charger",
+      "split": "tune",
+      "domain": "purchase",
+      "rank": 1,
+      "bank_rank": null,
+      "expect_none": false,
+      "false_positive": false,
+      "n_hits": 5,
+      "degraded": false,
+      "latency_ms": 7787,
+      "top": [
+        {
+          "key": "check/20260921-044954-ugreen-nexode-65w-gan",
+          "bank": "purchase",
+          "score": 0.033
+        },
+        {
+          "key": "criteria/alternatives",
+          "bank": "purchase",
+          "score": 0.016
+        },
+        {
+          "key": "criteria/warranty",
+          "bank": "purchase",
+          "score": 0.016
+        },
+        {
+          "key": "extract-2026-09-28-eb90a509e3-0",
+          "bank": "purchase",
+          "score": 0.016
+        },
+        {
+          "key": "criteria/spec-verification",
+          "bank": "purchase",
+          "score": 0.015
+        }
+      ]
+    },
+    {
+      "id": "baseus-earbuds-verdict",
+      "q": "Baseus Bowie MA10 earbuds review",
+      "split": "holdout",
+      "domain": "purchase",
+      "rank": 1,
+      "bank_rank": null,
+      "expect_none": false,
+      "false_positive": false,
+      "n_hits": 3,
+      "degraded": false,
+      "latency_ms": 13334,
+      "top": [
+        {
+          "key": "check/20260921-044527-baseus-bowie-ma10-earbuds",
+          "bank": "purchase",
+          "score": 0.033
+        },
+        {
+          "key": "criteria/review-evidence",
+          "bank": "purchase",
+          "score": 0.016
+        },
+        {
+          "key": "check/20261010-151254-ddr4",
+          "bank": "purchase",
+          "score": 0.016
+        }
+      ]
+    },
+    {
+      "id": "tdeck-meshtastic",
+      "q": "LilyGo T-Deck Plus meshtastic purchase check",
+      "split": "holdout",
+      "domain": "purchase",
+      "rank": 1,
+      "bank_rank": null,
+      "expect_none": false,
+      "false_positive": false,
+      "n_hits": 10,
+      "degraded": false,
+      "latency_ms": 10454,
+      "top": [
+        {
+          "key": "check/20260921-105512-lilygo-t-deck-plus",
+          "bank": "purchase",
+          "score": 0.033
+        },
+        {
+          "key": "check/20260922-115533-lilygo-t-deck-plus",
+          "bank": "purchase",
+          "score": 0.032
+        },
+        {
+          "key": "check/20260922-012230-lilygo-t-deck-plus",
+          "bank": "purchase",
+          "score": 0.032
+        },
+        {
+          "key": "check/20260924-044346-lilygo-t-deck-plus",
+          "bank": "purchase",
+          "score": 0.031
+        },
+        {
+          "key": "check/20260924-044525-lilygo-t-deck-plus",
+          "bank": "purchase",
+          "score": 0.031
+        }
+      ]
+    },
+    {
+      "id": "ssot-overview-note",
+      "q": "where is the SSOT overview note",
+      "split": "tune",
+      "domain": "kb",
+      "rank": 1,
+      "bank_rank": null,
+      "expect_none": false,
+      "false_positive": false,
+      "n_hits": 5,
+      "degraded": false,
+      "latency_ms": 5376,
+      "top": [
+        {
+          "key": "note/ssot-overview",
+          "bank": "note",
+          "score": 0.016
+        },
+        {
+          "key": "extract-2026-10-03-267ba5bbb5-2",
+          "bank": "note",
+          "score": 0.016
+        },
+        {
+          "key": "note/user-uploaded-a-document-doc-receipt",
+          "bank": "note",
+          "score": 0.016
+        },
+        {
+          "key": "extract-2026-10-02-ba563e9dae-1",
+          "bank": "note",
+          "score": 0.016
+        },
+        {
+          "key": "note/gate-remote-location",
+          "bank": "note",
+          "score": 0.015
+        }
+      ]
+    },
+    {
+      "id": "user-birthdate",
+      "q": "what is my birthdate",
+      "split": "tune",
+      "domain": "personal",
+      "rank": 1,
+      "bank_rank": null,
+      "expect_none": false,
+      "false_positive": false,
+      "n_hits": 6,
+      "degraded": false,
+      "latency_ms": 2651,
+      "top": [
+        {
+          "key": "extract-2026-09-26-945af82ce3-2",
+          "bank": "personal",
+          "score": 0.033
+        },
+        {
+          "key": "personal/tony-mentioned-his-birthday-is-october",
+          "bank": "personal",
+          "score": 0.016
+        },
+        {
+          "key": "personal/weather-updates",
+          "bank": "personal",
+          "score": 0.016
+        },
+        {
+          "key": "personal/news-updates",
+          "bank": "personal",
+          "score": 0.016
+        },
+        {
+          "key": "extract-2026-10-04-3a635e2b95-0",
+          "bank": "personal",
+          "score": 0.015
+        }
+      ]
+    },
+    {
+      "id": "tonezzz-pref",
+      "q": "how does Tony want messages sent to TONEZZZ",
+      "split": "holdout",
+      "domain": "personal",
+      "rank": 1,
+      "bank_rank": null,
+      "expect_none": false,
+      "false_positive": false,
+      "n_hits": 10,
+      "degraded": false,
+      "latency_ms": 2674,
+      "top": [
+        {
+          "key": "extract-2026-09-27-a71b385d9a-0",
+          "bank": "personal",
+          "score": 0.033
+        },
+        {
+          "key": "personal/tony-id-copy",
+          "bank": "personal",
+          "score": 0.031
+        },
+        {
+          "key": "personal/speaker-device",
+          "bank": "personal",
+          "score": 0.03
+        },
+        {
+          "key": "extract-2026-09-28-74d14d92db-1",
+          "bank": "personal",
+          "score": 0.029
+        },
+        {
+          "key": "personal/gesture-rebuild-direction",
+          "bank": "personal",
+          "score": 0.029
+        }
+      ]
+    },
+    {
+      "id": "noble-park-weather-agreement",
+      "q": "did Tony agree to daily weather summaries for Noble Park",
+      "split": "holdout",
+      "domain": "general",
+      "rank": 1,
+      "bank_rank": null,
+      "expect_none": false,
+      "false_positive": false,
+      "n_hits": 10,
+      "degraded": false,
+      "latency_ms": 2659,
+      "top": [
+        {
+          "key": "distill/2026-09-24-tony-agreed-for-ada-to-generate",
+          "bank": "general",
+          "score": 0.033
+        },
+        {
+          "key": "extract-2026-09-23-deff544d37-0",
+          "bank": "general",
+          "score": 0.032
+        },
+        {
+          "key": "distill/2026-09-24-tony-decided-to-set-up-the",
+          "bank": "general",
+          "score": 0.029
+        },
+        {
+          "key": "extract-2026-10-04-519088cb6d-0",
+          "bank": "general",
+          "score": 0.028
+        },
+        {
+          "key": "general/flood-relief",
+          "bank": "general",
+          "score": 0.016
+        }
+      ]
+    },
+    {
+      "id": "nobito-pm25",
+      "q": "where is the Nobito PM2.5 sensor installed",
+      "split": "tune",
+      "domain": "home",
+      "rank": 1,
+      "bank_rank": null,
+      "expect_none": false,
+      "false_positive": false,
+      "n_hits": 10,
+      "degraded": false,
+      "latency_ms": 2653,
+      "top": [
+        {
+          "key": "extract-2026-09-20-6d998cea19-1",
+          "bank": "general",
+          "score": 0.033
+        },
+        {
+          "key": "extract-2026-09-24-c53d93f9e0-0",
+          "bank": "general",
+          "score": 0.032
+        },
+        {
+          "key": "extract-2026-09-23-dcf03b14cc-1",
+          "bank": "general",
+          "score": 0.032
+        },
+        {
+          "key": "distill/2026-09-24-tony-decided-to-set-up-the",
+          "bank": "general",
+          "score": 0.031
+        },
+        {
+          "key": "general/note",
+          "bank": "general",
+          "score": 0.016
+        }
+      ]
+    },
+    {
+      "id": "coffee-plug",
+      "q": "what is the coffee plug called in smart home",
+      "split": "holdout",
+      "domain": "home",
+      "rank": 3,
+      "bank_rank": null,
+      "expect_none": false,
+      "false_positive": false,
+      "n_hits": 10,
+      "degraded": false,
+      "latency_ms": 2739,
+      "top": [
+        {
+          "key": "extract-2026-09-25-2d6669f76a-0",
+          "bank": "general",
+          "score": 0.032
+        },
+        {
+          "key": "extract-2026-09-23-dcf03b14cc-1",
+          "bank": "general",
+          "score": 0.03
+        },
+        {
+          "key": "extract-2026-09-21-4395614e19-0",
+          "bank": "general",
+          "score": 0.016
+        },
+        {
+          "key": "extract-2026-09-24-f70e5ac05a-2",
+          "bank": "general",
+          "score": 0.016
+        },
+        {
+          "key": "home-topology",
+          "bank": "home",
+          "score": 0.016
+        }
+      ]
+    },
+    {
+      "id": "screen1-gods-eye",
+      "q": "which view does Tony prefer on Screen 1",
+      "split": "holdout",
+      "domain": "personal",
+      "rank": 2,
+      "bank_rank": null,
+      "expect_none": false,
+      "false_positive": false,
+      "n_hits": 10,
+      "degraded": false,
+      "latency_ms": 2687,
+      "top": [
+        {
+          "key": "extract-2026-09-28-74d14d92db-1",
+          "bank": "personal",
+          "score": 0.033
+        },
+        {
+          "key": "extract-2026-09-29-19ec07c749-1",
+          "bank": "personal",
+          "score": 0.032
+        },
+        {
+          "key": "extract-2026-10-01-a342ec07d0-0",
+          "bank": "personal",
+          "score": 0.032
+        },
+        {
+          "key": "personal/tony-id-copy",
+          "bank": "personal",
+          "score": 0.031
+        },
+        {
+          "key": "personal/user-wants-to-resume-work-on",
+          "bank": "personal",
+          "score": 0.029
+        }
+      ]
+    },
+    {
+      "id": "duckduckgo-ada-pi",
+      "q": "DuckDuckGo search module for ada-pi",
+      "split": "tune",
+      "domain": "projects",
+      "rank": 1,
+      "bank_rank": null,
+      "expect_none": false,
+      "false_positive": false,
+      "n_hits": 10,
+      "degraded": false,
+      "latency_ms": 2674,
+      "top": [
+        {
+          "key": "distill/2026-09-27-tony-dispatched-devin-to-create-a",
+          "bank": "tony-projects",
+          "score": 0.033
+        },
+        {
+          "key": "tony-projects/public-host-plan",
+          "bank": "tony-projects",
+          "score": 0.032
+        },
+        {
+          "key": "tony-projects/test-stack-plan",
+          "bank": "tony-projects",
+          "score": 0.031
+        },
+        {
+          "key": "extract-2026-09-23-219a0ab5bc-0",
+          "bank": "tony-projects",
+          "score": 0.031
+        },
+        {
+          "key": "extract-2026-09-27-1a94bb8410-0",
+          "bank": "tony-projects",
+          "score": 0.031
+        }
+      ]
+    },
+    {
+      "id": "ups-battery-kk-imac",
+      "q": "UPS battery repurposed for KK's iMac",
+      "split": "tune",
+      "domain": "projects",
+      "rank": 1,
+      "bank_rank": null,
+      "expect_none": false,
+      "false_positive": false,
+      "n_hits": 3,
+      "degraded": false,
+      "latency_ms": 2672,
+      "top": [
+        {
+          "key": "distill/2026-10-04-tony-decided-that-the-ups-with",
+          "bank": "tony-projects",
+          "score": 0.033
+        },
+        {
+          "key": "distill/2026-10-04-tony-noted-a-task-to-check",
+          "bank": "tony-projects",
+          "score": 0.032
+        },
+        {
+          "key": "distill/2026-10-04-tony-planned-a-trip-with-kk",
+          "bank": "tony-projects",
+          "score": 0.032
+        }
+      ]
+    },
+    {
+      "id": "market-village-crv",
+      "q": "Market Village trip to check KK's white Honda CR-V",
+      "split": "holdout",
+      "domain": "projects",
+      "rank": 1,
+      "bank_rank": null,
+      "expect_none": false,
+      "false_positive": false,
+      "n_hits": 10,
+      "degraded": false,
+      "latency_ms": 2685,
+      "top": [
+        {
+          "key": "distill/2026-10-04-tony-planned-a-trip-with-kk",
+          "bank": "tony-projects",
+          "score": 0.033
+        },
+        {
+          "key": "people/tony",
+          "bank": "people",
+          "score": 0.033
+        },
+        {
+          "key": "distill/2026-10-04-tony-noted-a-task-to-check",
+          "bank": "tony-projects",
+          "score": 0.032
+        },
+        {
+          "key": "extract-2026-10-04-36a26c8201-0",
+          "bank": "people",
+          "score": 0.031
+        },
+        {
+          "key": "people/note",
+          "bank": "people",
+          "score": 0.031
+        }
+      ]
+    },
+    {
+      "id": "speaker-enrollment-ui",
+      "q": "speaker enrollment UI deployed on idc01",
+      "split": "holdout",
+      "domain": "projects",
+      "rank": 1,
+      "bank_rank": null,
+      "expect_none": false,
+      "false_positive": false,
+      "n_hits": 10,
+      "degraded": false,
+      "latency_ms": 2671,
+      "top": [
+        {
+          "key": "extract-2026-09-23-219a0ab5bc-1",
+          "bank": "tony-projects",
+          "score": 0.033
+        },
+        {
+          "key": "extract-2026-09-23-219a0ab5bc-0",
+          "bank": "tony-projects",
+          "score": 0.032
+        },
+        {
+          "key": "tony-projects/public-host-plan",
+          "bank": "tony-projects",
+          "score": 0.031
+        },
+        {
+          "key": "public-host-review",
+          "bank": "tony-projects",
+          "score": 0.031
+        },
+        {
+          "key": "tony-projects/test-stack-plan",
+          "bank": "tony-projects",
+          "score": 0.031
+        }
+      ]
+    },
+    {
+      "id": "idc01-migration-eval",
+      "q": "moving public URLs from mn01 funnel to idc01 evaluation",
+      "split": "holdout",
+      "domain": "projects",
+      "rank": 1,
+      "bank_rank": null,
+      "expect_none": false,
+      "false_positive": false,
+      "n_hits": 10,
+      "degraded": false,
+      "latency_ms": 2671,
+      "top": [
+        {
+          "key": "extract-2026-09-23-7988ea7e5e-0",
+          "bank": "tony-projects",
+          "score": 0.033
+        },
+        {
+          "key": "tony-projects/public-host-plan",
+          "bank": "tony-projects",
+          "score": 0.032
+        },
+        {
+          "key": "public-host-review",
+          "bank": "tony-projects",
+          "score": 0.032
+        },
+        {
+          "key": "extract-2026-09-23-219a0ab5bc-1",
+          "bank": "tony-projects",
+          "score": 0.031
+        },
+        {
+          "key": "tony-projects/test-stack-plan",
+          "bank": "tony-projects",
+          "score": 0.031
+        }
+      ]
+    },
+    {
+      "id": "tailnet-access",
+      "q": "how do I ssh to the home hosts",
+      "split": "tune",
+      "domain": "home",
+      "rank": 1,
+      "bank_rank": null,
+      "expect_none": false,
+      "false_positive": false,
+      "n_hits": 5,
+      "degraded": false,
+      "latency_ms": 2648,
+      "top": [
+        {
+          "key": "access-procedure",
+          "bank": "home",
+          "score": 0.033
+        },
+        {
+          "key": "home-topology",
+          "bank": "home",
+          "score": 0.016
+        },
+        {
+          "key": "ada-layout",
+          "bank": "home",
+          "score": 0.016
+        },
+        {
+          "key": "tv-casting",
+          "bank": "home",
+          "score": 0.015
+        },
+        {
+          "key": "gate-control",
+          "bank": "home",
+          "score": 0.015
+        }
+      ]
+    },
+    {
+      "id": "ada-instances-layout",
+      "q": "how are the Ada instances laid out",
+      "split": "tune",
+      "domain": "home",
+      "rank": 1,
+      "bank_rank": null,
+      "expect_none": false,
+      "false_positive": false,
+      "n_hits": 8,
+      "degraded": false,
+      "latency_ms": 2661,
+      "top": [
+        {
+          "key": "ada-layout",
+          "bank": "home",
+          "score": 0.033
+        },
+        {
+          "key": "gate-control",
+          "bank": "home",
+          "score": 0.016
+        },
+        {
+          "key": "tv-casting",
+          "bank": "home",
+          "score": 0.016
+        },
+        {
+          "key": "home-topology",
+          "bank": "home",
+          "score": 0.016
+        },
+        {
+          "key": "note/flood-rama9-bangkok",
+          "bank": "home",
+          "score": 0.015
+        }
+      ]
+    },
+    {
+      "id": "gate-control",
+      "q": "how do I control the front gate",
+      "split": "holdout",
+      "domain": "home",
+      "rank": 1,
+      "bank_rank": null,
+      "expect_none": false,
+      "false_positive": false,
+      "n_hits": 3,
+      "degraded": false,
+      "latency_ms": 2656,
+      "top": [
+        {
+          "key": "gate-control",
+          "bank": "home",
+          "score": 0.016
+        },
+        {
+          "key": "access-procedure",
+          "bank": "home",
+          "score": 0.016
+        },
+        {
+          "key": "tv-casting",
+          "bank": "home",
+          "score": 0.015
+        }
+      ]
+    },
+    {
+      "id": "flood-rama9",
+      "q": "flood situation around Rama 9 Bangkok",
+      "split": "holdout",
+      "domain": "home",
+      "rank": 3,
+      "bank_rank": null,
+      "expect_none": false,
+      "false_positive": false,
+      "n_hits": 5,
+      "degraded": false,
+      "latency_ms": 2659,
+      "top": [
+        {
+          "key": "note/flood-rayong-suanson",
+          "bank": "home",
+          "score": 0.047
+        },
+        {
+          "key": "note/flood-banbueng-chonburi",
+          "bank": "home",
+          "score": 0.046
+        },
+        {
+          "key": "note/flood-rama9-bangkok",
+          "bank": "home",
+          "score": 0.031
+        },
+        {
+          "key": "note/flood-chonburi-province",
+          "bank": "home",
+          "score": 0.03
+        },
+        {
+          "key": "note/flood-tow-trucks-samutprakan",
+          "bank": "home",
+          "score": 0.028
+        }
+      ]
+    },
+    {
+      "id": "tv-casting",
+      "q": "how do I cast a YouTube video to the TV",
+      "split": "holdout",
+      "domain": "home",
+      "rank": 1,
+      "bank_rank": null,
+      "expect_none": false,
+      "false_positive": false,
+      "n_hits": 1,
+      "degraded": false,
+      "latency_ms": 2671,
+      "top": [
+        {
+          "key": "tv-casting",
+          "bank": "home",
+          "score": 0.016
+        }
+      ]
+    },
+    {
+      "id": "household-topology",
+      "q": "which hosts make up the household setup",
+      "split": "holdout",
+      "domain": "home",
+      "rank": 1,
+      "bank_rank": null,
+      "expect_none": false,
+      "false_positive": false,
+      "n_hits": 5,
+      "degraded": false,
+      "latency_ms": 2671,
+      "top": [
+        {
+          "key": "home-topology",
+          "bank": "home",
+          "score": 0.016
+        },
+        {
+          "key": "access-procedure",
+          "bank": "home",
+          "score": 0.016
+        },
+        {
+          "key": "ada-layout",
+          "bank": "home",
+          "score": 0.016
+        },
+        {
+          "key": "note/flood-tow-trucks-samutprakan",
+          "bank": "home",
+          "score": 0.015
+        },
+        {
+          "key": "tv-casting",
+          "bank": "home",
+          "score": 0.015
+        }
+      ]
+    },
+    {
+      "id": "dispatch-pros-cons",
+      "q": "pros and cons of the Ada dispatch system",
+      "split": "tune",
+      "domain": "devin",
+      "rank": 4,
+      "bank_rank": null,
+      "expect_none": false,
+      "false_positive": false,
+      "n_hits": 8,
+      "degraded": false,
+      "latency_ms": 2967,
+      "top": [
+        {
+          "key": "extract-2026-09-24-c53d93f9e0-1",
+          "bank": "devin-handoff",
+          "score": 0.032
+        },
+        {
+          "key": "extract-2026-09-23-e63dd32b04-1",
+          "bank": "devin-handoff",
+          "score": 0.032
+        },
+        {
+          "key": "extract-2026-09-23-deff544d37-2",
+          "bank": "devin-handoff",
+          "score": 0.031
+        },
+        {
+          "key": "devin-handoff/assess-the-pros-and-cons-of",
+          "bank": "devin-handoff",
+          "score": 0.016
+        },
+        {
+          "key": "extract-2026-09-23-9f95b75ab2-2",
+          "bank": "devin-handoff",
+          "score": 0.016
+        }
+      ]
+    },
+    {
+      "id": "cms-slug-standard",
+      "q": "CMS page slug naming standard",
+      "split": "tune",
+      "domain": "devin",
+      "rank": 1,
+      "bank_rank": null,
+      "expect_none": false,
+      "false_positive": false,
+      "n_hits": 1,
+      "degraded": false,
+      "latency_ms": 2826,
+      "top": [
+        {
+          "key": "devin-handoff/cms-slug-standardization",
+          "bank": "devin-handoff",
+          "score": 0.016
+        }
+      ]
+    },
+    {
+      "id": "vcast-owner-lock",
+      "q": "vcast screen 1 owner-locked as Tony's private screen",
+      "split": "holdout",
+      "domain": "devin",
+      "rank": 2,
+      "bank_rank": null,
+      "expect_none": false,
+      "false_positive": false,
+      "n_hits": 8,
+      "degraded": false,
+      "latency_ms": 2769,
+      "top": [
+        {
+          "key": "devin-handoff/yolo-expansion",
+          "bank": "devin-handoff",
+          "score": 0.031
+        },
+        {
+          "key": "devin-handoff/devin-handoff-vcast-bugs",
+          "bank": "devin-handoff",
+          "score": 0.016
+        },
+        {
+          "key": "devin-handoff/develop-simplified-browser-control-tools-for",
+          "bank": "devin-handoff",
+          "score": 0.016
+        },
+        {
+          "key": "extract-2026-09-23-deff544d37-1",
+          "bank": "devin-handoff",
+          "score": 0.016
+        },
+        {
+          "key": "extract-2026-09-23-deff544d37-2",
+          "bank": "devin-handoff",
+          "score": 0.016
+        }
+      ]
+    },
+    {
+      "id": "gev-map-zoom",
+      "q": "GEV map only discrete zoom steps",
+      "split": "holdout",
+      "domain": "devin",
+      "rank": 1,
+      "bank_rank": null,
+      "expect_none": false,
+      "false_positive": false,
+      "n_hits": 2,
+      "degraded": false,
+      "latency_ms": 2714,
+      "top": [
+        {
+          "key": "devin-handoff/gev-map",
+          "bank": "devin-handoff",
+          "score": 0.016
+        },
+        {
+          "key": "extract-2026-09-23-bfb1099877-1",
+          "bank": "devin-handoff",
+          "score": 0.016
+        }
+      ]
+    },
+    {
+      "id": "kk-memory-investigation",
+      "q": "KK deep memory search intermittent failures investigation",
+      "split": "holdout",
+      "domain": "devin",
+      "rank": 1,
+      "bank_rank": null,
+      "expect_none": false,
+      "false_positive": false,
+      "n_hits": 10,
+      "degraded": false,
+      "latency_ms": 2744,
+      "top": [
+        {
+          "key": "devin-handoff/kk-memory-assessment-investigation",
+          "bank": "devin-handoff",
+          "score": 0.016
+        },
+        {
+          "key": "devin-handoff/weather-station-investigation",
+          "bank": "devin-handoff",
+          "score": 0.016
+        },
+        {
+          "key": "extract-2026-09-23-bfb1099877-0",
+          "bank": "devin-handoff",
+          "score": 0.016
+        },
+        {
+          "key": "devin-handoff/habit-tracking-error",
+          "bank": "devin-handoff",
+          "score": 0.016
+        },
+        {
+          "key": "extract-2026-09-24-c53d93f9e0-1",
+          "bank": "devin-handoff",
+          "score": 0.015
+        }
+      ]
+    },
+    {
+      "id": "gesture-yolo-idea",
+      "q": "gesture system rebuild using YOLO bounding boxes",
+      "split": "tune",
+      "domain": "general",
+      "rank": null,
+      "bank_rank": null,
+      "expect_none": false,
+      "false_positive": false,
+      "n_hits": 10,
+      "degraded": false,
+      "latency_ms": 2654,
+      "top": [
+        {
+          "key": "ideas/operator-plan-drive-the-gesture-system",
+          "bank": "ideas",
+          "score": 0.032
+        },
+        {
+          "key": "ideas/rebuild-the-hand-gesture-control-system",
+          "bank": "ideas",
+          "score": 0.031
+        },
+        {
+          "key": "ideas/tony-plans-to-drive-the-gesture",
+          "bank": "ideas",
+          "score": 0.03
+        },
+        {
+          "key": "ideas/plan-to-drive-precise-pointer-cursor",
+          "bank": "ideas",
+          "score": 0.029
+        },
+        {
+          "key": "ideas/explore-rebuilding-the-old-mediapipe-hand",
+          "bank": "ideas",
+          "score": 0.016
+        }
+      ]
+    },
+    {
+      "id": "bangkok-flood-monitor",
+      "q": "idea to continuously monitor Bangkok floods",
+      "split": "holdout",
+      "domain": "general",
+      "rank": 1,
+      "bank_rank": null,
+      "expect_none": false,
+      "false_positive": false,
+      "n_hits": 10,
+      "degraded": false,
+      "latency_ms": 2674,
+      "top": [
+        {
+          "key": "ideas/continuously-monitor-the-bangkok-flood-situation",
+          "bank": "ideas",
+          "score": 0.016
+        },
+        {
+          "key": "ideas/tony-asked-to-keep-an-eye",
+          "bank": "ideas",
+          "score": 0.016
+        },
+        {
+          "key": "ideas/tony",
+          "bank": "ideas",
+          "score": 0.016
+        },
+        {
+          "key": "ideas/user-plans-to-drive-the-gesture",
+          "bank": "ideas",
+          "score": 0.016
+        },
+        {
+          "key": "ideas/gesture-system-rebuild",
+          "bank": "ideas",
+          "score": 0.015
+        }
+      ]
+    },
+    {
+      "id": "reports-newest-top",
+      "q": "Devin should put newest table entries on top in reports",
+      "split": "holdout",
+      "domain": "devin",
+      "rank": 1,
+      "bank_rank": null,
+      "expect_none": false,
+      "false_positive": false,
+      "n_hits": 6,
+      "degraded": false,
+      "latency_ms": 2656,
+      "top": [
+        {
+          "key": "ideas/devin",
+          "bank": "ideas",
+          "score": 0.016
+        },
+        {
+          "key": "ideas/devin-setup-a-stable-stack-or",
+          "bank": "ideas",
+          "score": 0.016
+        },
+        {
+          "key": "ideas/idea-move-a68-memory-to-a",
+          "bank": "ideas",
+          "score": 0.016
+        },
+        {
+          "key": "ideas/devin-ada-session-voice",
+          "bank": "ideas",
+          "score": 0.016
+        },
+        {
+          "key": "ideas/idea-from-user-turn-policy-software",
+          "bank": "ideas",
+          "score": 0.015
+        }
+      ]
+    },
+    {
+      "id": "chrome-devtools-mcp",
+      "q": "chrome devtools mcp server",
+      "split": "tune",
+      "domain": "kb",
+      "rank": 1,
+      "bank_rank": null,
+      "expect_none": false,
+      "false_positive": false,
+      "n_hits": 10,
+      "degraded": false,
+      "latency_ms": 2651,
+      "top": [
+        {
+          "key": "discovery/chrome-devtools-mcp",
+          "bank": "github",
+          "score": 0.033
+        },
+        {
+          "key": "repo/awesome-mcp-servers",
+          "bank": "github",
+          "score": 0.032
+        },
+        {
+          "key": "discovery/codebase-memory-mcp",
+          "bank": "github",
+          "score": 0.031
+        },
+        {
+          "key": "discovery/gemini-cli",
+          "bank": "github",
+          "score": 0.031
+        },
+        {
+          "key": "repo/mcp_yolo",
+          "bank": "github",
+          "score": 0.031
+        }
+      ]
+    },
+    {
+      "id": "context7-mcp",
+      "q": "context7 upstash mcp",
+      "split": "holdout",
+      "domain": "kb",
+      "rank": 1,
+      "bank_rank": null,
+      "expect_none": false,
+      "false_positive": false,
+      "n_hits": 9,
+      "degraded": false,
+      "latency_ms": 2633,
+      "top": [
+        {
+          "key": "discovery/context7",
+          "bank": "github",
+          "score": 0.033
+        },
+        {
+          "key": "repo/awesome-mcp-servers",
+          "bank": "github",
+          "score": 0.032
+        },
+        {
+          "key": "repo/mcp_yolo",
+          "bank": "github",
+          "score": 0.032
+        },
+        {
+          "key": "discovery/codebase-memory-mcp",
+          "bank": "github",
+          "score": 0.031
+        },
+        {
+          "key": "discovery/chrome-devtools-mcp",
+          "bank": "github",
+          "score": 0.031
+        }
+      ]
+    },
+    {
+      "id": "dell-sensors-doc",
+      "q": "tony-dell hardware sensor documentation",
+      "split": "tune",
+      "domain": "kb",
+      "rank": 1,
+      "bank_rank": null,
+      "expect_none": false,
+      "false_positive": false,
+      "n_hits": 10,
+      "degraded": false,
+      "latency_ms": 74,
+      "top": [
+        {
+          "key": "hardware-tony-dell-sensors-2026-06-25.md",
+          "bank": "kb-development",
+          "score": 0.033
+        },
+        {
+          "key": "hardware-tony-dell-changes.md",
+          "bank": "kb-development",
+          "score": 0.033
+        },
+        {
+          "key": "auto-chaba-1788266704105.md",
+          "bank": "kb-system",
+          "score": 0.032
+        },
+        {
+          "key": "carplay-simulation-testing.md",
+          "bank": "kb-system",
+          "score": 0.032
+        },
+        {
+          "key": "hardware-tony-omen-sensors-2026-06-25.md",
+          "bank": "kb-development",
+          "score": 0.031
+        }
+      ]
+    },
+    {
+      "id": "route-anker",
+      "q": "should I buy the Anker 737 power bank",
+      "split": "tune",
+      "domain": "purchase",
+      "rank": 1,
+      "bank_rank": 1,
+      "expect_none": false,
+      "false_positive": false,
+      "n_hits": 10,
+      "degraded": true,
+      "latency_ms": 11034,
+      "top": [
+        {
+          "key": "check/20260921-044000-anker-737-power-bank",
+          "bank": "purchase",
+          "score": 0.033
+        },
+        {
+          "key": "memory-inspect-purchase",
+          "bank": "cms",
+          "score": 0.033
+        },
+        {
+          "key": "hardware-tony-dell-sensors-2026-06-25.md",
+          "bank": "kb-development",
+          "score": 0.033
+        },
+        {
+          "key": "chaba0/reorg-methodology.md",
+          "bank": "chaba-archive",
+          "score": 0.033
+        },
+        {
+          "key": "assessments/ada-memory-architecture-assessment.md",
+          "bank": "chaba-docs",
+          "score": 0.033
+        }
+      ]
+    },
+    {
+      "id": "route-noble-park-manager",
+      "q": "who is the new manager at Noble Park",
+      "split": "holdout",
+      "domain": "people",
+      "rank": 10,
+      "bank_rank": null,
+      "expect_none": false,
+      "false_positive": false,
+      "n_hits": 10,
+      "degraded": true,
+      "latency_ms": 11239,
+      "top": [
+        {
+          "key": "extract-2026-09-22-41a0201b7c-1",
+          "bank": "note",
+          "score": 0.033
+        },
+        {
+          "key": "extract-2026-09-21-9d7df452ed-1",
+          "bank": "tony-projects",
+          "score": 0.033
+        },
+        {
+          "key": "chaba0/reorg-methodology.md",
+          "bank": "chaba-archive",
+          "score": 0.033
+        },
+        {
+          "key": "auto-kb-1786787696951.md",
+          "bank": "chaba-archive",
+          "score": 0.033
+        },
+        {
+          "key": "ssot-documentation-standards.md",
+          "bank": "kb-system",
+          "score": 0.032
+        }
+      ]
+    },
+    {
+      "id": "route-gesture-yolo",
+      "q": "the gesture pointer rebuild idea",
+      "split": "holdout",
+      "domain": "general",
+      "rank": null,
+      "bank_rank": null,
+      "expect_none": false,
+      "false_positive": false,
+      "n_hits": 10,
+      "degraded": true,
+      "latency_ms": 11107,
+      "top": [
+        {
+          "key": "my-words",
+          "bank": "cms",
+          "score": 0.054
+        },
+        {
+          "key": "tony-projects/tony-omen-mouse-stuttering",
+          "bank": "tony-projects",
+          "score": 0.033
+        },
+        {
+          "key": "runbooks/production-deployment-operations.md",
+          "bank": "chaba-docs",
+          "score": 0.033
+        },
+        {
+          "key": "memory-inspect-ideas",
+          "bank": "cms",
+          "score": 0.033
+        },
+        {
+          "key": "gesture-ui-options.md",
+          "bank": "kb-system",
+          "score": 0.033
+        }
+      ]
+    },
+    {
+      "id": "route-tv-cast",
+      "q": "cast a webpage to the living room TV",
+      "split": "holdout",
+      "domain": "home",
+      "rank": null,
+      "bank_rank": null,
+      "expect_none": false,
+      "false_positive": false,
+      "n_hits": 10,
+      "degraded": true,
+      "latency_ms": 18092,
+      "top": [
+        {
+          "key": "auto-chaba-1787362945588.md",
+          "bank": "kb-development",
+          "score": 0.033
+        },
+        {
+          "key": "ada-tools-commands.md",
+          "bank": "kb-features",
+          "score": 0.033
+        },
+        {
+          "key": "media-casting-runbook.md",
+          "bank": "kb-operations",
+          "score": 0.033
+        },
+        {
+          "key": "gesture-ui-options.md",
+          "bank": "kb-system",
+          "score": 0.033
+        },
+        {
+          "key": "assessments/ada-memory-architecture-assessment.md",
+          "bank": "chaba-docs",
+          "score": 0.032
+        }
+      ]
+    }
+  ],
+  "errors": [
+    "http://100.102.134.91:11023/v1/vector-search ada-ha-bank-personal-testo: HTTP Error 503: Service Unavailable",
+    "http://100.102.134.91:11023/v1/fts ada-ha-bank-developer-tony: HTTP Error 503: Service Unavailable",
+    "http://100.102.134.91:11023/v1/fts ada-ha-bank-general: HTTP Error 503: Service Unavailable"
+  ]
+}

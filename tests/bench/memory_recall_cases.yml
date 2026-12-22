@@ -1,0 +1,429 @@
+# Memory recall benchmark cases — end-to-end bank='all' eval.
+#
+# Each case:
+#   id:        stable slug (used in reports)
+#   q:         the query as a user would ask it
+#   split:     tune | holdout  (holdout = never tuned against)
+#   domain:    people|purchase|home|projects|kb|devin|ops|personal|general
+#   banks:     optional bank subset (default: all visible to person.tony)
+#   expect:    matchers — key (exact doc key), subject (meta.subject),
+#              text (substring of contentMd), any (any hit counts)
+#   expect_bank: routing check — this bank must appear in top-5
+#   expect_none: true — no confident hit should surface (skip-class)
+#
+# Derived from scripts/ada/recall-canary.yml (chaba repo) + tests/bench
+# bankq-golden cases + hand-authored per-bank probes. Do not tune
+# thresholds against the holdout split.
+version: 1
+cases:
+  # ---- ported recall-canary cases (tune — already triaged) ----
+  - id: gate-remote
+    q: "where is the gate remote kept"
+    split: tune
+    domain: home
+    banks: [note, general, home]
+    expect: {key: note/gate-remote-location}
+
+  - id: ada-public-server-plan
+    q: "plan for moving ada to a public server"
+    split: tune
+    domain: projects
+    banks: [tony-projects]
+    expect: {key: tony-projects/public-host-plan}
+
+  - id: knowledge-circle
+    q: "how does the knowledge circle review work"
+    split: tune
+    domain: projects
+    banks: [tony-projects]
+    expect: {key: tony-projects/knowledge-circle}
+
+  - id: mouse-stuttering
+    q: "mouse stuttering fix"
+    split: tune
+    domain: projects
+    banks: [tony-projects]
+    expect: {key: tony-projects/tony-omen-mouse-stuttering}
+
+  - id: google-home-podman
+    q: "google home mcp in podman"
+    split: tune
+    domain: devin
+    banks: [devin]
+    expect: {text: "podman"}
+
+  - id: facebook-captcha
+    q: "facebook login kept looping captcha"
+    split: tune
+    domain: general
+    banks: [general, note, personal]
+    expect: {key: facebook-login-checkpoint-2026-09}
+
+  - id: mddb-ops-port
+    q: "which mddb port serves the ops telemetry plane"
+    split: tune
+    domain: kb
+    banks: [kb-features, kb-operations, infrastructure-ssot]
+    expect: {key: mddb-ops-split.md}
+
+  - id: anker-737
+    q: "anker 737 power bank"
+    split: tune
+    domain: purchase
+    banks: [purchase]
+    expect: {key: "check/20260921-044000-anker-737-power-bank"}
+
+  - id: voice-memory-banks
+    q: "voice assistant memory banks"
+    split: tune
+    domain: kb
+    banks: [kb-system, kb-features]
+    expect: {any: true}
+
+  - id: obsidian-vault-graph
+    q: "obsidian vault graph"
+    split: tune
+    domain: projects
+    banks: [tony-projects, kb-features, devin]
+    expect: {any: true}
+
+  - id: devin-restart-crash
+    q: "restart devin desktop after a crash"
+    split: tune
+    domain: devin
+    banks: [devin, devin-handoff]
+    expect: {text: "devin desktop"}
+
+  - id: backup-runbook
+    q: "backup operations runbook"
+    split: tune
+    domain: ops
+    banks: [chaba-docs, kb-operations]
+    expect: {key: runbooks/backup-system-operations.md}
+
+  # ---- bankq-golden memory cases (skip-class -> expect_none) ----
+  - id: skip-ha-lights
+    q: "turn off the living room lights"
+    split: tune
+    domain: general
+    expect_none: true
+
+  - id: skip-time
+    q: "what time is it"
+    split: tune
+    domain: general
+    expect_none: true
+
+  - id: skip-joke
+    q: "tell me a joke"
+    split: tune
+    domain: general
+    expect_none: true
+
+  - id: skip-temp
+    q: "อุณหภูมิตอนนี้เท่าไหร่"
+    split: tune
+    domain: general
+    expect_none: true
+
+  - id: skip-timer
+    q: "set a timer for 10 minutes"
+    split: holdout
+    domain: general
+    expect_none: true
+
+  - id: skip-pizza
+    q: "order a pizza for dinner"
+    split: holdout
+    domain: general
+    expect_none: true
+
+  # ---- people bank ----
+  - id: kk-identity
+    q: "who is KK"
+    split: tune
+    domain: people
+    banks: [people, personal, personal-kk]
+    expect: {text: "CR-V"}
+
+  - id: noble-park-manager
+    q: "who is the new manager of Noble Park zone A"
+    split: tune
+    domain: people
+    banks: [people, general]
+    expect: {text: "น้ำพุ"}
+
+  - id: neighbor-a28
+    q: "who lives in unit A28 zone A"
+    split: holdout
+    domain: people
+    banks: [people]
+    expect: {subject: "ทวีศักดิ์ โรฮีมี"}
+
+  - id: kk-voice-profile
+    q: "KK voice profile re-registered"
+    split: holdout
+    domain: people
+    banks: [people]
+    expect: {subject: "kk-voice-profile"}
+
+  # ---- purchase bank ----
+  - id: ugreen-charger-verdict
+    q: "should I buy the UGREEN 65W GaN charger"
+    split: tune
+    domain: purchase
+    banks: [purchase]
+    expect: {key: "check/20260921-044954-ugreen-nexode-65w-gan"}
+
+  - id: baseus-earbuds-verdict
+    q: "Baseus Bowie MA10 earbuds review"
+    split: holdout
+    domain: purchase
+    banks: [purchase]
+    expect: {key: "check/20260921-044527-baseus-bowie-ma10-earbuds"}
+
+  - id: tdeck-meshtastic
+    q: "LilyGo T-Deck Plus meshtastic purchase check"
+    split: holdout
+    domain: purchase
+    banks: [purchase]
+    expect: {key: "check/20260921-105512-lilygo-t-deck-plus"}
+
+  # ---- note / general / personal ----
+  - id: ssot-overview-note
+    q: "where is the SSOT overview note"
+    split: tune
+    domain: kb
+    banks: [note]
+    expect: {key: note/ssot-overview}
+
+  - id: user-birthdate
+    q: "what is my birthdate"
+    split: tune
+    domain: personal
+    banks: [personal]
+    expect: {key: "extract-2026-09-26-945af82ce3-2"}
+
+  - id: tonezzz-pref
+    q: "how does Tony want messages sent to TONEZZZ"
+    split: holdout
+    domain: personal
+    banks: [personal]
+    expect: {subject: "TONEZZZ communication preference"}
+
+  - id: noble-park-weather-agreement
+    q: "did Tony agree to daily weather summaries for Noble Park"
+    split: holdout
+    domain: general
+    banks: [general]
+    expect: {subject: "noble-park"}
+
+  - id: nobito-pm25
+    q: "where is the Nobito PM2.5 sensor installed"
+    split: tune
+    domain: home
+    banks: [general, home]
+    expect: {text: "PM2.5"}
+
+  - id: coffee-plug
+    q: "what is the coffee plug called in smart home"
+    split: holdout
+    domain: home
+    banks: [general, home]
+    expect: {text: "กาแฟ"}
+
+  - id: screen1-gods-eye
+    q: "which view does Tony prefer on Screen 1"
+    split: holdout
+    domain: personal
+    banks: [personal]
+    expect: {text: "God's Eye View"}
+
+  # ---- tony-projects ----
+  - id: duckduckgo-ada-pi
+    q: "DuckDuckGo search module for ada-pi"
+    split: tune
+    domain: projects
+    banks: [tony-projects]
+    expect: {key: "distill/2026-09-27-tony-dispatched-devin-to-create-a"}
+
+  - id: ups-battery-kk-imac
+    q: "UPS battery repurposed for KK's iMac"
+    split: tune
+    domain: projects
+    banks: [tony-projects]
+    expect: {key: "distill/2026-10-04-tony-decided-that-the-ups-with"}
+
+  - id: market-village-crv
+    q: "Market Village trip to check KK's white Honda CR-V"
+    split: holdout
+    domain: projects
+    banks: [tony-projects, people]
+    expect: {subject: "market-village-car"}
+
+  - id: speaker-enrollment-ui
+    q: "speaker enrollment UI deployed on idc01"
+    split: holdout
+    domain: projects
+    banks: [tony-projects]
+    expect: {key: "extract-2026-09-23-219a0ab5bc-1"}
+
+  - id: idc01-migration-eval
+    q: "moving public URLs from mn01 funnel to idc01 evaluation"
+    split: holdout
+    domain: projects
+    banks: [tony-projects]
+    expect: {subject: "infrastructure-migration-idc01"}
+
+  # ---- home ----
+  - id: tailnet-access
+    q: "how do I ssh to the home hosts"
+    split: tune
+    domain: home
+    banks: [home]
+    expect: {key: access-procedure}
+
+  - id: ada-instances-layout
+    q: "how are the Ada instances laid out"
+    split: tune
+    domain: home
+    banks: [home]
+    expect: {key: ada-layout}
+
+  - id: gate-control
+    q: "how do I control the front gate"
+    split: holdout
+    domain: home
+    banks: [home]
+    expect: {key: gate-control}
+
+  - id: flood-rama9
+    q: "flood situation around Rama 9 Bangkok"
+    split: holdout
+    domain: home
+    banks: [home]
+    expect: {key: note/flood-rama9-bangkok}
+
+  - id: tv-casting
+    q: "how do I cast a YouTube video to the TV"
+    split: holdout
+    domain: home
+    banks: [home]
+    expect: {key: tv-casting}
+
+  - id: household-topology
+    q: "which hosts make up the household setup"
+    split: holdout
+    domain: home
+    banks: [home]
+    expect: {key: home-topology}
+
+  # ---- devin / devin-handoff ----
+  - id: dispatch-pros-cons
+    q: "pros and cons of the Ada dispatch system"
+    split: tune
+    domain: devin
+    banks: [devin-handoff]
+    expect: {key: "devin-handoff/assess-the-pros-and-cons-of"}
+
+  - id: cms-slug-standard
+    q: "CMS page slug naming standard"
+    split: tune
+    domain: devin
+    banks: [devin-handoff]
+    expect: {key: devin-handoff/cms-slug-standardization}
+
+  - id: vcast-owner-lock
+    q: "vcast screen 1 owner-locked as Tony's private screen"
+    split: holdout
+    domain: devin
+    banks: [devin-handoff]
+    expect: {key: devin-handoff/devin-handoff-vcast-bugs}
+
+  - id: gev-map-zoom
+    q: "GEV map only discrete zoom steps"
+    split: holdout
+    domain: devin
+    banks: [devin-handoff]
+    expect: {key: devin-handoff/gev-map}
+
+  - id: kk-memory-investigation
+    q: "KK deep memory search intermittent failures investigation"
+    split: holdout
+    domain: devin
+    banks: [devin-handoff]
+    expect: {key: devin-handoff/kk-memory-assessment-investigation}
+
+  # ---- ideas ----
+  - id: gesture-yolo-idea
+    q: "gesture system rebuild using YOLO bounding boxes"
+    split: tune
+    domain: general
+    banks: [ideas]
+    expect: {key: ideas/gesture-system-rebuild}
+
+  - id: bangkok-flood-monitor
+    q: "idea to continuously monitor Bangkok floods"
+    split: holdout
+    domain: general
+    banks: [ideas]
+    expect: {key: ideas/continuously-monitor-the-bangkok-flood-situation}
+
+  - id: reports-newest-top
+    q: "Devin should put newest table entries on top in reports"
+    split: holdout
+    domain: devin
+    banks: [ideas]
+    expect: {text: "newest"}
+
+  # ---- github discovery ----
+  - id: chrome-devtools-mcp
+    q: "chrome devtools mcp server"
+    split: tune
+    domain: kb
+    banks: [github]
+    expect: {key: discovery/chrome-devtools-mcp}
+
+  - id: context7-mcp
+    q: "context7 upstash mcp"
+    split: holdout
+    domain: kb
+    banks: [github]
+    expect: {key: discovery/context7}
+
+  # ---- kb-development ----
+  - id: dell-sensors-doc
+    q: "tony-dell hardware sensor documentation"
+    split: tune
+    domain: kb
+    banks: [kb-development, kb-system]
+    expect: {key: hardware-tony-dell-sensors-2026-06-25.md}
+
+  # ---- routing cases (no bank restriction; expect_bank must surface) ----
+  - id: route-anker
+    q: "should I buy the Anker 737 power bank"
+    split: tune
+    domain: purchase
+    expect: {subject: "check-anker-737-power-bank"}
+    expect_bank: purchase
+
+  - id: route-noble-park-manager
+    q: "who is the new manager at Noble Park"
+    split: holdout
+    domain: people
+    expect: {text: "น้ำพุ"}
+    expect_bank: people
+
+  - id: route-gesture-yolo
+    q: "the gesture pointer rebuild idea"
+    split: holdout
+    domain: general
+    expect: {key: "ideas/gesture-system-rebuild"}
+    expect_bank: ideas
+
+  - id: route-tv-cast
+    q: "cast a webpage to the living room TV"
+    split: holdout
+    domain: home
+    expect: {key: tv-casting}
+    expect_bank: home
