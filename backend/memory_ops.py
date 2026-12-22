@@ -89,6 +89,14 @@ ADA_ALL_DEMOTE_KEY_PREFIXES = tuple(
     if p.strip()
 )
 
+# MEM-3022 (2026-12-22, session d31924678c): bank='all' fanned ~10
+# CMS-plane searches in parallel; mddb-cms caps concurrent searches at
+# MDDB_SEARCH_MAX_CONCURRENT=4 and 503'd the excess, tripping the
+# cms-plane circuit and the 8s tool budget. Bound fan-out per home
+# plane — 3 leaves headroom for cms_read/other consumers of the same
+# instance. Applies to every plane uniformly (leader has the same cap).
+ADA_PLANE_CONCURRENCY = int(os.environ.get("ADA_MEMORY_PLANE_CONCURRENCY", "3"))
+
 
 def _demoted_in_all(hit: dict[str, Any]) -> bool:
     """True when a hit is bulk-archive exhaust that must not crowd out
@@ -779,12 +787,19 @@ async def memory_search(
                 else:
                     kept.append(b)
             banks = kept
+        plane_sems: dict[str, asyncio.Semaphore] = {}
+
+        async def _gated_bank_docs(b: MemoryBank):
+            plane = _collection_plane(b.mddb_collection)
+            sem = plane_sems.setdefault(
+                plane, asyncio.Semaphore(ADA_PLANE_CONCURRENCY))
+            async with sem:
+                return await _timed_bank_docs(
+                    mddb, b, q, limit, include_inactive)
+
         try:
             results = await asyncio.gather(
-                *(
-                    _timed_bank_docs(mddb, b, q, limit, include_inactive)
-                    for b in banks
-                )
+                *(_gated_bank_docs(b) for b in banks)
             )
         except asyncio.CancelledError:
             # Tool-level 8s budget fired — the paid path is degraded.
