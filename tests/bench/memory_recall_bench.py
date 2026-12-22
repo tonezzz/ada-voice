@@ -176,6 +176,13 @@ def doc_to_hit(bank: dict, doc: dict, with_bank: bool = True) -> dict | None:
         "last_verified": meta_first(meta, "last_verified"),
         "valid_until": meta_first(meta, "valid_until"),
     }
+    abstract = meta_first(meta, "abstract")
+    if abstract:
+        hit["abstract"] = str(abstract)
+    if str(hit.get("kind") or "") == "digest" or str(
+            doc.get("key") or "").startswith("digest-"):
+        hit["digest"] = True
+        hit["digest_of"] = meta_first(meta, "digest_of") or bank["name"]
     if with_bank:
         hit["bank"] = bank["name"]
     if is_draft:
@@ -442,8 +449,12 @@ def _finish(hits, banks, per_bank_ms, degraded, limit, extra):
     for h in hits:
         key = str(h.get("key") or "")
         h["archive"] = any(key.startswith(p) for p in DEMOTE_PREFIXES)
+    # Mirror of memory_ops/tool_runner digest-tier ordering boost
+    # (MEM-3002): ordering only, raw score untouched.
+    boost = float(os.environ.get("ADA_MEMORY_DIGEST_BOOST", "1.2"))
     hits.sort(key=lambda h: (not h.get("archive"),
-                             float(h.get("score") or 0),
+                             float(h.get("score") or 0)
+                             * (boost if h.get("digest") else 1.0),
                              h.get("bank") in writable_banks),
               reverse=True)
     return hits[: int(limit)], per_bank_ms, degraded, extra

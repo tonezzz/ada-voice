@@ -637,6 +637,14 @@ class ToolRunner(
         if not (result.get("error") or result.get("needs_confirm")
                 or result.get("ok") is False):
             return result
+        # MEM-3002 payload audit: a completed-but-degraded
+        # ada_memory_search already narrates its own recovery ("say so
+        # and offer to retry") and the arg contract lives in the tool
+        # description — the ~1KB guide entry was being resent on every
+        # degraded read. Schema/arg errors (no hits key) still get the
+        # repair hint.
+        if name == "ada_memory_search" and "hits" in result:
+            return result
         hint = _tool_guide().get(name)
         if hint:
             result["usage"] = hint

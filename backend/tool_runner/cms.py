@@ -24,6 +24,17 @@ CMS_FETCH_WINDOW = int(os.environ.get("ADA_CMS_FETCH_WINDOW", "600"))
 CMS_INDEX_ROWS = int(os.environ.get("ADA_CMS_INDEX_ROWS", "60"))
 CMS_INDEX_DOMAIN_CAP = int(os.environ.get("ADA_CMS_INDEX_DOMAIN_CAP", "10"))
 
+# Aggregate payload budget for cms_read list/search rows (card
+# ada-memory-read-path-payload-budget-dist, MEM-3002): 50 rows carrying
+# full per-page meta (timeline notes, links, children, per-lang title
+# map, generation provenance) serialized to tens of KB — over the
+# voice-surface budget. Rows are slimmed to the advertised discovery
+# fields, summaries capped, and tail rows dropped until the serialized
+# list fits; 'get' still returns the full page.
+CMS_LIST_MAX_CHARS = int(os.environ.get("ADA_CMS_LIST_MAX_CHARS", "8000"))
+_CMS_LIST_SUMMARY_CHARS = int(
+    os.environ.get("ADA_CMS_LIST_SUMMARY_CHARS", "160"))
+
 # Lifecycle states a page keeps in meta after supersede/archive — dead
 # twins must not list or index (36 ghost rows observed, 2026-10-07).
 _CMS_DEAD_STATUS = {"superseded", "archived", "retracted", "expired"}
@@ -172,6 +183,65 @@ def cms_index_rows(
     return kept, overflow
 
 
+# Fields a list/search row keeps — the discovery contract the tool
+# description advertises plus the decision fields (domain/summary/
+# langs/public/freshness). Heavy per-page meta (timeline, links,
+# children, per-lang title map, generation provenance) stays available
+# via action='get'.
+_CMS_LIST_FIELDS = (
+    "slug", "title", "kind", "format", "updated", "domain",
+    "summary", "langs", "public", "fresh_for", "confidence",
+)
+
+
+def _cms_list_row(page: dict[str, Any]) -> dict[str, Any]:
+    """Project a full page summary down to the list/search row shape."""
+    row = {
+        k: page[k] for k in _CMS_LIST_FIELDS
+        if page.get(k) not in (None, "", [])
+    }
+    summary = row.get("summary")
+    if isinstance(summary, str) and len(summary) > _CMS_LIST_SUMMARY_CHARS:
+        row["summary"] = (
+            summary[:_CMS_LIST_SUMMARY_CHARS].rstrip() + "…")
+    return row
+
+
+def _budget_list_rows(
+    rows: list[dict[str, Any]], budget: int = CMS_LIST_MAX_CHARS
+) -> tuple[list[dict[str, Any]], dict[str, Any] | None]:
+    """Enforce the aggregate char budget over the serialized rows list.
+    Phase 1 shrinks tail-row summaries (rows arrive newest-first, so the
+    tail is the oldest/least useful); phase 2 drops tail rows. Always
+    keeps >=1 row. Mutates and returns (rows, meta|None) — meta only
+    when it changed anything (same convention as the memory
+    result_budget)."""
+    if budget <= 0:
+        return rows, None
+
+    def size() -> int:
+        return len(json.dumps(rows, ensure_ascii=False))
+
+    if size() <= budget:
+        return rows, None
+    trimmed = 0
+    for row in reversed(rows):
+        s = row.get("summary")
+        if isinstance(s, str) and len(s) > 80:
+            row["summary"] = s[:80].rstrip() + "…"
+            trimmed += 1
+        if size() <= budget:
+            break
+    dropped = 0
+    while len(rows) > 1 and size() > budget:
+        rows.pop()
+        dropped += 1
+    if not trimmed and not dropped:
+        return rows, None
+    return rows, {"max_chars": budget, "summaries_trimmed": trimmed,
+                  "rows_dropped": dropped}
+
+
 class CmsMixin:
 
     # -- Miniapp/CMS page tools: one MDDB document per page in CMS_COLLECTION --
@@ -244,18 +314,20 @@ class CmsMixin:
         self, action: str, key: str = "", slug: str = "",
         lang: str = "en", limit: int = 50, query: str = "",
     ) -> Any:
-        """Read the miniapp CMS. action='list' returns every page and
-        report's slug/kind/title/format/updated, newest first; 'search'
-        finds pages by query text over slug/title/summary; 'get' returns
-        one page's full content by key (the page slug) + lang; 'verify'
-        re-reads a page and checks its content parses for the declared
-        format. Free reads — no confirmation."""
+        """Read the miniapp CMS. action='list' returns {pages, count,
+        total_pages} — every page and report's slug/kind/title/format/
+        updated as slim rows, newest first, under an aggregate size
+        budget (list_budget meta when trimmed); 'search' finds pages by
+        query text over slug/title/summary; 'get' returns one page's
+        full content by key (the page slug) + lang; 'verify' re-reads a
+        page and checks its content parses for the declared format.
+        Free reads — no confirmation."""
         action = (action or "").strip().lower()
         if action not in ("get", "list", "search", "verify"):
             raise ValueError(
                 f"invalid action {action!r}: expected get|list|search|verify")
         if action == "list":
-            return await self.cms_list_pages(limit=limit)
+            return await self._cms_list_result(limit=limit)
         if action == "search":
             # The term sometimes lands in key/slug instead of query —
             # accept it from any of them; free text, not slug-validated.
@@ -316,8 +388,31 @@ class CmsMixin:
     async def cms_list_pages(self, limit: int = 50) -> list[dict[str, Any]]:
         """List pages and reports in the miniapp CMS collection, grouped
         by slug with the language variants present (lang is a per-doc
-        field in MDDB), newest first."""
-        return (await self._cms_pages())[: int(limit)]
+        field in MDDB), newest first — slim discovery rows only
+        (MEM-3002); action='get' returns the full page."""
+        pages = (await self._cms_pages())[: int(limit)]
+        return [_cms_list_row(p) for p in pages]
+
+    async def _cms_list_result(self, limit: int = 50) -> dict[str, Any]:
+        """action='list' payload: slim rows under the aggregate
+        voice-surface budget with honest truncation metadata."""
+        pages = await self._cms_pages()
+        total = len(pages)
+        rows = [_cms_list_row(p) for p in pages[: int(limit)]]
+        rows, budget_meta = _budget_list_rows(rows)
+        out: dict[str, Any] = {
+            "pages": rows,
+            "count": len(rows),
+            "total_pages": total,
+        }
+        if budget_meta:
+            out["list_budget"] = budget_meta
+        if total > int(limit) or budget_meta:
+            out["note"] = (
+                f"showing newest {len(rows)} of {total} pages — "
+                "cms_read action='search' finds older pages by text, "
+                "action='get' fetches one page's full content")
+        return out
 
     async def _cms_search_pages(
         self, query: str, limit: int = 50
@@ -348,15 +443,18 @@ class CmsMixin:
             h[0], str(h[1].get("updated") or "")), reverse=True)
         out = []
         for score, p in hits[: int(limit)]:
-            row = {k: v for k, v in p.items() if k != "titles"}
+            row = _cms_list_row(p)
             row["match"] = round(score, 2)
             out.append(row)
+        out, budget_meta = _budget_list_rows(out)
         result: dict[str, Any] = {
             "query": q,
             "count": len(out),
             "total_pages": len(pages),
             "pages": out,
         }
+        if budget_meta:
+            result["list_budget"] = budget_meta
         if not out:
             result["note"] = (
                 "no page matched — try broader terms, cms_read "

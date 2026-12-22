@@ -429,7 +429,15 @@ class MemoryMixin:
             "banks_ms=%d sessions_ms=%d guest_ms=%d hits_pre_cap=%d",
             scope_s, bank, round((time.perf_counter() - t_start) * 1000),
             banks_ms, sessions_ms, guest_ms, len(hits))
-        hits.sort(key=lambda h: float(h.get("score") or 0), reverse=True)
+        # Final cross-scope order. Digest-tier hits (compiled
+        # digest-<bank>-Www rollups, session digest docs) get a modest
+        # ordering boost so the model drills into the member keys they
+        # list — same ADA_DIGEST_SORT_BOOST memory_ops applies inside a
+        # bank; raw score is untouched for the gates.
+        _digest_boost = memory_ops.ADA_DIGEST_SORT_BOOST
+        hits.sort(key=lambda h: float(h.get("score") or 0)
+                  * (_digest_boost if h.get("digest") else 1.0),
+                  reverse=True)
         # Shadow verdict: the router scored the same turn while the
         # search ran — log what it WOULD have done vs the outcome.
         if router_task is not None:
@@ -525,14 +533,25 @@ class MemoryMixin:
         for d in docs or []:
             meta = d.get("meta") or {}
             content = str(d.get("contentMd") or d.get("content_md") or "")
-            hits.append({
+            kind = _first(meta.get("kind"))
+            hit = {
                 "bank": "sessions",
                 "key": d.get("key"),
                 "score": d.get("score"),
-                "kind": _first(meta.get("kind")),
+                "kind": kind,
                 "date": _first(meta.get("date")),
                 "content": content[:800],
-            })
+            }
+            # Compiled digest-<target>-Www docs are derived indexes —
+            # flag them like bank hits so the model drills into the
+            # member keys they list (MEM-3002 digest tier).
+            if kind == "digest" or str(d.get("key") or "").startswith(
+                    "digest-"):
+                hit["digest"] = True
+                digest_of = _first(meta.get("digest_of"))
+                if digest_of:
+                    hit["digest_of"] = digest_of
+            hits.append(hit)
         return hits[: int(limit)]
 
     async def ada_remember(

@@ -1080,6 +1080,59 @@ class MemoryToolTests(unittest.IsolatedAsyncioTestCase):
         await asyncio.sleep(0)
         self.runner.mddb.update_document.assert_not_called()
 
+    async def test_remember_writes_abstract_meta(self):
+        # MEM-3002: every index write stamps a ~200-char abstract so
+        # search hits can carry gist+key without the full body.
+        await self.runner.execute(
+            "ada_remember",
+            {"bank": "general", "confirmed": True,
+             "text": "Gate code is 4417. " + "detail " * 200},
+        )
+        meta = self.runner.mddb.add_document.call_args.args[4]
+        self.assertIn("abstract", meta)
+        abstract = meta["abstract"][0]
+        self.assertIn("Gate code is 4417", abstract)
+        self.assertLessEqual(len(abstract), 201)
+
+    async def test_search_hit_carries_abstract(self):
+        self.runner.mddb.vector_search.return_value = [
+            {"key": "general/fact-x", "score": 0.9,
+             "contentMd": "a fact",
+             "meta": {"status": ["active"],
+                      "abstract": ["fact gist"]}},
+        ]
+        out = await self.runner.execute(
+            "ada_memory_search", {"bank": "general", "query": "x"})
+        self.assertEqual(out["hits"][0]["abstract"], "fact gist")
+
+    async def test_search_digest_hit_flagged_and_boosted(self):
+        # MEM-3002 digest tier: kind=digest / digest-* keys surface as
+        # derived indexes (digest+digest_of flags) and win ordering over
+        # comparable raw scores — raw score stays untouched.
+        self.runner.mddb.vector_search.return_value = [
+            {"key": "general/fact-x", "score": 0.9,
+             "contentMd": "a fact",
+             "meta": {"status": ["active"]}},
+            {"key": "general/digest-general-2026-W51", "score": 0.8,
+             "contentMd": "digest body listing member keys",
+             "meta": {"status": ["active"], "kind": ["digest"],
+                      "digest_of": ["general"],
+                      "abstract": ["weekly gist"]}},
+        ]
+        out = await self.runner.execute(
+            "ada_memory_search", {"bank": "general", "query": "x"})
+        hits = {h["key"]: h for h in out["hits"]}
+        digest = hits["general/digest-general-2026-W51"]
+        self.assertTrue(digest["digest"])
+        self.assertEqual(digest["digest_of"], "general")
+        self.assertEqual(digest["abstract"], "weekly gist")
+        self.assertEqual(digest["score"], 0.8)
+        self.assertNotIn("digest", hits["general/fact-x"])
+        # 0.8 * ADA_DIGEST_SORT_BOOST (1.2) = 0.96 > 0.9 → digest leads.
+        self.assertEqual(
+            out["hits"][0]["key"], "general/digest-general-2026-W51")
+        self.assertNotIn("_rrf", out["hits"][0])
+
     async def test_outcome_good_bumps_confidence_and_verified(self):
         self.runner.mddb.get_document.return_value = {
             "key": "personal/x",

@@ -508,8 +508,8 @@ class CmsToolTests(unittest.IsolatedAsyncioTestCase):
             {"key": "pool-notes", "meta": {"slug": ["pool-notes"], "title": ["Pool"], "format": ["markdown"], "updated": ["2026-09-22T10:00:00+00:00"]}},
         ]
         pages = await self.runner.execute("cms_list_pages", {})
-        self.assertEqual(pages["output"][0]["slug"], "pool-notes")
-        self.assertEqual(pages["output"][0]["title"], "Pool")
+        self.assertEqual(pages["pages"][0]["slug"], "pool-notes")
+        self.assertEqual(pages["pages"][0]["title"], "Pool")
 
         self.runner.mddb.get_document.return_value = {
             "key": "pool-notes",
@@ -542,7 +542,7 @@ class CmsToolTests(unittest.IsolatedAsyncioTestCase):
                       "updated": ["2026-10-07T23:10:00+00:00"]}},
         ]
         pages = await self.runner.execute("cms_list_pages", {})
-        out = pages["output"]
+        out = pages["pages"]
         self.assertEqual([p["slug"] for p in out],
                          ["cached-videos-report", "cam-a"])
         self.assertEqual(out[0]["kind"], "report")
@@ -879,7 +879,7 @@ class CmsMergeAliasTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_list_pages_alias_routes_to_read_list(self):
         pages = await self.runner.execute("cms_list_pages", {})
-        self.assertEqual(pages["output"], [])
+        self.assertEqual(pages["pages"], [])
         self.runner.mddb.search_documents.assert_awaited_once()
 
     async def test_get_page_alias_maps_slug_to_key(self):
@@ -939,7 +939,7 @@ class CmsMergeAliasTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_canonical_read_and_edit_dispatch(self):
         pages = await self.runner.execute("cms_read", {"action": "list"})
-        self.assertEqual(pages["output"], [])
+        self.assertEqual(pages["pages"], [])
         self.runner.mddb.get_document.return_value = {
             "key": "flood-report", "lang": "en", "contentMd": "# Flood",
             "meta": {"slug": ["flood-report"], "title": ["Flood"]},
@@ -991,12 +991,70 @@ class CmsDiscoveryTests(unittest.IsolatedAsyncioTestCase):
             self._cms_doc("mid-page", "Mid", "2026-06-01T00:00:00+00:00"),
         ]
         out = await self.runner.execute("cms_read", {"action": "list"})
-        slugs = [p["slug"] for p in out["output"]]
+        slugs = [p["slug"] for p in out["pages"]]
         self.assertEqual(slugs, ["new-page", "mid-page", "old-page"])
         # The fetch window, not the caller's limit, bounds the listing —
         # otherwise sorting only sees the arbitrary first-N.
         kwargs = self.runner.mddb.search_documents.await_args.kwargs
         self.assertGreater(kwargs["limit"], 50)
+
+    async def test_list_budget_slims_and_trims_rows(self):
+        # MEM-3002: 50 rows carrying full per-page meta (timeline,
+        # links, children, 800-char summaries) serialized to tens of KB.
+        # List rows slim to the discovery fields and the aggregate
+        # budget shrinks tail summaries then drops tail rows until the
+        # serialized list fits — 'get' still returns the full page.
+        import json as _json
+        from backend.tool_runner.cms import CMS_LIST_MAX_CHARS
+        docs = []
+        for i in range(50):
+            docs.append({
+                "key": f"page-{i:02d}", "lang": "en",
+                "contentMd": "# x",
+                "meta": {
+                    "kind": ["page"], "slug": [f"page-{i:02d}"],
+                    "title": [f"Page {i}"], "status": ["active"],
+                    "updated": [
+                        f"2026-10-{(i % 28) + 1:02d}T00:00:00+00:00"],
+                    "domain": ["test"],
+                    "summary": [f"summary {i} " + "s" * 800],
+                    "timeline": ["t" * 500],
+                    "links": [f"link-{j}" for j in range(20)],
+                    "children": [f"child-{j}" for j in range(10)],
+                },
+            })
+        self.runner.mddb.search_documents.return_value = docs
+        out = await self.runner.execute(
+            "cms_read", {"action": "list", "limit": 50})
+        self.assertTrue(out["ok"])
+        self.assertLessEqual(
+            len(_json.dumps(out["pages"], ensure_ascii=False)),
+            CMS_LIST_MAX_CHARS)
+        self.assertIn("list_budget", out)
+        self.assertEqual(out["total_pages"], 50)
+        self.assertEqual(out["count"], len(out["pages"]))
+        self.assertLess(out["count"], 50)
+        self.assertIn("note", out)
+        for row in out["pages"]:
+            for heavy in ("timeline", "links", "children", "titles",
+                          "generated_by"):
+                self.assertNotIn(heavy, row)
+
+    async def test_list_under_budget_keeps_full_rows(self):
+        # Small collections stay untouched: no list_budget meta, and
+        # every slim field survives.
+        self.runner.mddb.search_documents.return_value = [
+            self._cms_doc("pool-notes", "Pool notes",
+                          "2026-10-01T00:00:00+00:00",
+                          domain="media", summary="short brief"),
+        ]
+        out = await self.runner.execute("cms_read", {"action": "list"})
+        self.assertNotIn("list_budget", out)
+        self.assertNotIn("note", out)
+        row = out["pages"][0]
+        self.assertEqual(row["slug"], "pool-notes")
+        self.assertEqual(row["summary"], "short brief")
+        self.assertEqual(row["domain"], "media")
 
     async def test_search_finds_page_beyond_list_window(self):
         docs = [

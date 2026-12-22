@@ -77,6 +77,40 @@ ADA_OPS_LISTING_MIN_SCORE = float(
 # and KB pages are much bigger; Ada gets an excerpt + key, not the blob.
 ADA_HIT_MAX_CHARS = int(os.environ.get("ADA_HIT_MAX_CHARS", "2000"))
 
+# Per-doc abstract meta (card ada-memory-read-path-payload-budget-dist,
+# MEM-3002): a ~200-char gist of the body, written at index time by
+# memory_meta() and backfilled for older docs by the bank-digest compile
+# job (chaba scripts/ada/bank-digest.py). Hits carry abstract+key+score
+# so the aggregate result budget can shrink content without losing the
+# gist — and a digest-tier hit IS the abstract of many docs.
+ADA_ABSTRACT_MAX_CHARS = int(
+    os.environ.get("ADA_MEMORY_ABSTRACT_CHARS", "200"))
+
+
+def _doc_abstract(text: Any) -> str:
+    """Compact abstract of a memory body: whitespace-collapsed, capped at
+    ADA_ABSTRACT_MAX_CHARS, cut at a sentence/clause boundary when one
+    lands past the halfway mark."""
+    s = re.sub(r"\s+", " ", str(text or "")).strip()
+    if len(s) <= ADA_ABSTRACT_MAX_CHARS:
+        return s
+    cut = s[: ADA_ABSTRACT_MAX_CHARS]
+    for sep in (". ", "! ", "? ", "; ", " — ", " | ", " • "):
+        idx = cut.rfind(sep)
+        if idx >= ADA_ABSTRACT_MAX_CHARS // 2:
+            return cut[: idx + 1].strip()
+    return cut.rsplit(" ", 1)[0].strip() + "…"
+
+
+# Digest-tier ordering boost (same card): compiled digest-<bank>-Www docs
+# are the bank's rolling index — when they match a query they should lead
+# comparable hits so the model drills into the member keys the digest
+# lists, instead of landing on one arbitrary doc. The boost applies to
+# ORDERING ONLY — hit["score"] keeps the raw retrieval score the
+# confidence/draft gates already evaluated.
+ADA_DIGEST_SORT_BOOST = float(
+    os.environ.get("ADA_MEMORY_DIGEST_BOOST", "1.2"))
+
 # Bulk-archive doc-key prefixes demoted in bank='all' merges. Devin
 # session dumps (devin/session-summary/*, devin/report/* — synced
 # transcripts) match nearly any topical query by sheer size and once
@@ -275,6 +309,7 @@ def memory_meta(
     applies_to: list[str],
     session_id: str | None = None,
     prime: bool | None = None,
+    text: str | None = None,
 ) -> dict[str, list[str]]:
     meta: dict[str, list[str]] = {
         "bank": [bank.name],
@@ -300,6 +335,10 @@ def memory_meta(
         meta["prime"] = ["true"]
     if bank.env:
         meta["env"] = [bank.env]
+    if text:
+        abstract = _doc_abstract(text)
+        if abstract:
+            meta["abstract"] = [abstract]
     return meta
 
 
@@ -444,6 +483,16 @@ def _doc_to_hit(
         "last_verified": _meta_first(meta, "last_verified"),
         "valid_until": _meta_first(meta, "valid_until"),
     }
+    abstract = _meta_first(meta, "abstract")
+    if abstract:
+        hit["abstract"] = str(abstract)
+    # Digest-tier docs (compiled digest-<bank>-Www rollups) are derived
+    # indexes, not facts — flag them so the model drills into the member
+    # keys they list instead of citing the digest as a source.
+    if str(hit.get("kind") or "") == "digest" or str(
+            doc.get("key") or "").startswith("digest-"):
+        hit["digest"] = True
+        hit["digest_of"] = _meta_first(meta, "digest_of") or bank.name
     if with_bank:
         hit["bank"] = bank.name
     if is_draft:
@@ -1030,10 +1079,12 @@ async def memory_search(
         for h in hits:
             if _demoted_in_all(h):
                 h["archive"] = True
-        hits.sort(key=lambda h: (not h.get("archive"),
-                                 float(h.get("_rrf") or h.get("score") or 0),
-                                 h.get("bank") in writable_banks),
-                  reverse=True)
+        hits.sort(key=lambda h: (
+            not h.get("archive"),
+            float(h.get("_rrf") or h.get("score") or 0)
+            * (ADA_DIGEST_SORT_BOOST if h.get("digest") else 1.0),
+            h.get("bank") in writable_banks),
+            reverse=True)
         for h in hits:
             h.pop("_rrf", None)
         hits = hits[: int(limit)]
@@ -1148,10 +1199,21 @@ async def memory_search(
         hit = _doc_to_hit(b, doc, registry.instance, include_inactive)
         if hit is None:
             continue
+        if doc.get("_rrf") is not None:
+            hit["_rrf"] = doc["_rrf"]
         hits.append(hit)
         used_docs.append(doc)
         if len(hits) >= int(limit):
             break
+    # Digest tier leads comparable hits (ordering only — raw score is
+    # preserved on the hit for the gates). Stable sort keeps the
+    # underlying fused/vector order whenever no digest is present.
+    if ADA_DIGEST_SORT_BOOST != 1.0 and any(h.get("digest") for h in hits):
+        hits.sort(key=lambda h: float(h.get("_rrf") or h.get("score") or 0)
+                  * (ADA_DIGEST_SORT_BOOST if h.get("digest") else 1.0),
+                  reverse=True)
+    for h in hits:
+        h.pop("_rrf", None)
     # Knowledge-circle bookkeeping: a real query that surfaced docs counts as
     # "applied" — the observable proxy for the doc being used in the answer.
     # Listing/audit queries (empty, '*', include_inactive) don't count.
@@ -1357,7 +1419,7 @@ async def remember(
             while await mddb.get_document(b.mddb_collection, new_key) is not None:
                 new_key = f"{base}-{n}"
                 n += 1
-        meta = memory_meta(b, scope, today, kind, subject, attribute, valid_until, applies, session_id, prime=prime)
+        meta = memory_meta(b, scope, today, kind, subject, attribute, valid_until, applies, session_id, prime=prime, text=str(text))
         _warn_unknown_meta(registry, meta)
         meta["supersedes"] = [str(supersedes)]
         res = await mddb.add_document(
@@ -1419,7 +1481,7 @@ async def remember(
                 str(text)[:60], target_key, sims[0].get("score") or 0,
             )
 
-    meta = memory_meta(b, scope, today, kind, subject, attribute, valid_until, applies, session_id, prime=prime)
+    meta = memory_meta(b, scope, today, kind, subject, attribute, valid_until, applies, session_id, prime=prime, text=str(text))
     _warn_unknown_meta(registry, meta)
     if existing is not None:
         old_meta = dict(existing.get("meta") or {})
