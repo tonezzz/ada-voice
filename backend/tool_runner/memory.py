@@ -310,6 +310,7 @@ class MemoryMixin:
         # whole scope at ~8s; on timeout return a degraded empty result
         # the model can narrate instead of hanging the turn.
         hits_error: str | None = None
+        out_meta: dict[str, Any] = {}
         if scope_s in ("all", "banks") and self.mddb is not None:
             t = time.perf_counter()
             try:
@@ -331,6 +332,17 @@ class MemoryMixin:
             if res.get("error"):
                 hits_error = res["error"]
             degraded = bool(res.get("degraded"))
+            # Retrieval-mode telemetry (MEM-3016): pass through so API
+            # callers and session reports can see which arm served and
+            # whether the vector fallback ran — plus degraded-plane
+            # detail memory_search already computes.
+            for k in ("search_mode", "fts_first_confident",
+                      "fts_first_max_raw", "degraded_banks",
+                      "degraded_planes", "cms_plane_skipped",
+                      "cms_plane_skipped_banks", "reranked",
+                      "refined_age_s"):
+                if res.get(k) is not None:
+                    out_meta[k] = res[k]
         if scope_s in ("all", "sessions") and self.mddb is not None:
             t = time.perf_counter()
             try:
@@ -404,6 +416,7 @@ class MemoryMixin:
             "count": len(hits),
             "hits": hits,
             "degraded": degraded,
+            **out_meta,
         }
         if hits_error:
             out["error"] = hits_error
