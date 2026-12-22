@@ -360,9 +360,68 @@ def search_all(banks: dict[str, dict], q: str, limit: int,
             docs, deg = bank_docs(b, q, limit, vector_params)
         return name, b, docs, deg, round((time.perf_counter() - t0) * 1000)
 
+    def fetch_fts(kv):
+        name, b = kv
+        t0 = time.perf_counter()
+        docs, deg = bank_docs_fts(b, q, limit)
+        return name, b, docs, deg, round((time.perf_counter() - t0) * 1000)
+
+    def fetch_vec(kv):
+        name, b = kv
+        t0 = time.perf_counter()
+        docs, deg = bank_docs(b, q, limit, vector_params)
+        return name, b, docs, deg, round((time.perf_counter() - t0) * 1000)
+
+    hits, degraded, per_bank_ms = [], False, {}
+
+    if arm == "fts-first":
+        # Phase 1: FTS fan-out only. If the best raw bm25f score clears
+        # FTS_FIRST_THR the vector leg is skipped entirely (the latency
+        # win); otherwise phase 2 runs vector and RRF-fuses like hybrid.
+        thr = float(os.environ.get("ADA_FTS_FIRST_THR", "5.0"))
+        with ThreadPoolExecutor(max_workers=12) as ex:
+            phase1 = list(ex.map(fetch_fts, items))
+        max_raw = max(
+            (float(d.get("score") or 0)
+             for _n, _b, docs, _d, _m in phase1 for d in docs),
+            default=0.0)
+        confident = max_raw >= thr
+        per_bank = {n: (b, docs, deg, ms)
+                    for n, b, docs, deg, ms in phase1}
+        if not confident:
+            with ThreadPoolExecutor(max_workers=12) as ex:
+                phase2 = list(ex.map(fetch_vec, items))
+            vmap = {n: (docs, deg, ms) for n, _b, docs, deg, ms in phase2}
+            for n, (b, fdocs, fdeg, fms) in per_bank.items():
+                vdocs, vdeg, vms = vmap[n]
+                deg = fdeg or vdeg
+                ms = fms + vms
+                docs = vdocs if is_ops(b["collection"]) else _rrf_merge(
+                    [vdocs, fdocs])
+                per_bank[n] = (b, docs, deg, ms)
+        else:
+            for n, (b, fdocs, fdeg, fms) in per_bank.items():
+                docs = (fdocs if is_ops(b["collection"])
+                        else _rrf_merge([fdocs]))
+                per_bank[n] = (b, docs, fdeg, fms)
+        for name, (b, docs, deg, ms) in per_bank.items():
+            per_bank_ms[name] = ms
+            degraded = degraded or deg
+            for doc in docs:
+                if not b["writable"]:
+                    st = effective_status(doc)
+                    if st != "active":
+                        continue
+                hit = doc_to_hit(b, doc)
+                if hit is not None:
+                    hits.append(hit)
+        # skip the generic path below
+        return _finish(hits, banks, per_bank_ms, degraded, limit,
+                       {"fts_first_confident": confident,
+                        "fts_first_max_raw": round(max_raw, 3)})
+
     with ThreadPoolExecutor(max_workers=12) as ex:
         fetched = list(ex.map(fetch, items))
-    hits, degraded, per_bank_ms = [], False, {}
     for name, b, docs, deg, ms in fetched:
         per_bank_ms[name] = ms
         degraded = degraded or deg
@@ -375,6 +434,10 @@ def search_all(banks: dict[str, dict], q: str, limit: int,
             hit = doc_to_hit(b, doc)
             if hit is not None:
                 hits.append(hit)
+    return _finish(hits, banks, per_bank_ms, degraded, limit, {})
+
+
+def _finish(hits, banks, per_bank_ms, degraded, limit, extra):
     writable_banks = {n for n, b in banks.items() if b["writable"]}
     for h in hits:
         key = str(h.get("key") or "")
@@ -383,7 +446,7 @@ def search_all(banks: dict[str, dict], q: str, limit: int,
                              float(h.get("score") or 0),
                              h.get("bank") in writable_banks),
               reverse=True)
-    return hits[: int(limit)], per_bank_ms, degraded
+    return hits[: int(limit)], per_bank_ms, degraded, extra
 
 
 def matched(hit: dict, case: dict) -> bool:
@@ -417,7 +480,7 @@ def run_cases(cases: list[dict], banks: dict[str, dict], limit: int,
         if c.get("banks"):
             case_banks = {n: banks[n] for n in c["banks"] if n in banks}
         t0 = time.perf_counter()
-        hits, per_bank_ms, degraded = search_all(
+        hits, per_bank_ms, degraded, extra = search_all(
             case_banks, q, limit, vector_params, arm)
         elapsed = time.perf_counter() - t0
         lat.append(elapsed)
@@ -442,6 +505,7 @@ def run_cases(cases: list[dict], banks: dict[str, dict], limit: int,
             "false_positive": fp,
             "n_hits": len(hits),
             "degraded": degraded,
+            **extra,
             "latency_ms": round(elapsed * 1000),
             "top": [{"key": h.get("key"), "bank": h.get("bank"),
                      "score": round(h.get("score") or 0, 3)}
@@ -504,7 +568,7 @@ def main() -> int:
                     help="merged top-N evaluated (per-bank fetch = limit*3)")
     ap.add_argument("--threshold", type=float, default=None,
                     help="override ADA_BANK_SEARCH_THRESHOLD")
-    ap.add_argument("--arm", choices=["vector", "fts", "hybrid"],
+    ap.add_argument("--arm", choices=["vector", "fts", "hybrid", "fts-first"],
                     default="vector",
                     help="retrieval arm: vector=prod path, fts=bm25f only, "
                          "hybrid=per-bank RRF of both")

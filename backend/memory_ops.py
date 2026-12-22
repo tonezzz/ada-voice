@@ -97,6 +97,34 @@ ADA_ALL_DEMOTE_KEY_PREFIXES = tuple(
 # instance. Applies to every plane uniformly (leader has the same cap).
 ADA_PLANE_CONCURRENCY = int(os.environ.get("ADA_MEMORY_PLANE_CONCURRENCY", "3"))
 
+# MEM-3016 (2026-12-22, bench tests/bench/memory_recall_bench.py --arm
+# fts-first): bm25f FTS beats the vector leg on this corpus — recall@5
+# 0.885 vs 0.673, p50 ~30ms vs ~2.7s, FP rate 1.0 -> 0.0. Mode
+# 'fts-first' runs the FTS fan-out first; when the best raw bm25f score
+# clears ADA_FTS_FIRST_THR the vector leg is skipped entirely, otherwise
+# vector runs and the per-bank lists fuse via RRF (k=60). 'vector' keeps
+# the pre-FTS behavior; flip via env without a redeploy.
+ADA_MEMORY_SEARCH_MODE = os.environ.get("ADA_MEMORY_SEARCH_MODE", "vector")
+ADA_FTS_FIRST_THR = float(os.environ.get("ADA_FTS_FIRST_THR", "5.0"))
+_RRF_K = 60
+
+
+def _fts_norm(raw: Any) -> float:
+    """bm25f raw score -> ~cosine band. K is derived so the confident
+    threshold maps to 0.6 — exactly the recall-gate bar
+    (realtime_provider._recall_gate_score), so a confident FTS hit
+    suppresses deep recall the same way a strong vector hit does, and
+    draft/confidence gates (ADA_DRAFT_MIN_SCORE=0.55) keep working on a
+    0-1 scale instead of comparing bm25f raw against cosine cutoffs."""
+    try:
+        r = float(raw or 0.0)
+    except (TypeError, ValueError):
+        return 0.0
+    if r <= 0:
+        return 0.0
+    k = ADA_FTS_FIRST_THR * (1.0 / 0.6 - 1.0)
+    return r / (r + k)
+
 
 def _demoted_in_all(hit: dict[str, Any]) -> bool:
     """True when a hit is bulk-archive exhaust that must not crowd out
@@ -618,6 +646,159 @@ async def _timed_bank_docs(
     return docs, degraded, time.perf_counter() - t0
 
 
+async def _bank_docs_fts(
+    mddb: MddbClient,
+    bank: MemoryBank,
+    q: str,
+    limit: int,
+    include_inactive: bool,
+) -> tuple[list[dict[str, Any]], bool]:
+    """FTS (bm25f) candidate fetch for one bank — the cheap first leg of
+    fts-first mode. Ops-routed collections have no FTS guarantee and keep
+    the degraded listing path via _bank_docs. Returned docs carry
+    score=_fts_norm(bm25f raw) plus _fts_raw for the confident gate.
+    On FTS failure falls back to _bank_docs (vector or degraded listing)
+    so a bank never goes dark because the keyword index hiccuped."""
+    if mddb.is_ops_routed(bank.mddb_collection):
+        docs, degraded = await _bank_docs(
+            mddb, bank, q, limit, include_inactive)
+        return docs, degraded
+    fts = getattr(mddb, "fts_search", None)
+    if fts is None:
+        # Duck-typed test doubles / older clients — vector path only.
+        docs, degraded = await _bank_docs(
+            mddb, bank, q, limit, include_inactive)
+        return docs, degraded
+    filter_meta = None
+    if not include_inactive and bank.writable:
+        statuses = ["active", "draft"] if _draft_bank_allowed(bank) else ["active"]
+        filter_meta = {"status": statuses}
+    docs = await fts(
+        collection=bank.mddb_collection,
+        query=q,
+        limit=int(limit) * 3,
+        filter_meta=filter_meta,
+    )
+    if docs is None:
+        docs, degraded = await _bank_docs(
+            mddb, bank, q, limit, include_inactive)
+        return docs, degraded
+    for doc in docs or []:
+        raw = doc.get("score")
+        doc["_fts_raw"] = raw
+        doc["score"] = _fts_norm(raw)
+    return docs or [], False
+
+
+async def _timed_bank_docs_fts(
+    mddb: MddbClient,
+    bank: MemoryBank,
+    q: str,
+    limit: int,
+    include_inactive: bool,
+) -> tuple[list[dict[str, Any]], bool, float]:
+    t0 = time.perf_counter()
+    docs, degraded = await _bank_docs_fts(
+        mddb, bank, q, limit, include_inactive)
+    return docs, degraded, time.perf_counter() - t0
+
+
+def _rrf_merge(lists: list[list[dict[str, Any]]]) -> list[dict[str, Any]]:
+    """Reciprocal-rank fusion (k=60) over per-bank ranked doc lists —
+    the hybrid fallback ordering measured in the bench. Each merged doc
+    keeps _rrf (fused rank score, for ordering) and score = the best
+    absolute leg score (cosine or _fts_norm) so downstream gates
+    (recall gate 0.6, draft min 0.55) keep a 0-1 scale."""
+    fused: dict[str, dict[str, Any]] = {}
+    for docs in lists:
+        for rank, doc in enumerate(docs, 1):
+            key = str(doc.get("key") or id(doc))
+            cur = fused.get(key)
+            if cur is None:
+                cur = dict(doc)
+                cur["_rrf"] = 0.0
+                fused[key] = cur
+            cur["_rrf"] += 1.0 / (_RRF_K + rank)
+            s = doc.get("score")
+            if s is not None and float(s or 0) > float(cur.get("score") or 0):
+                cur["score"] = s
+    return sorted(fused.values(), key=lambda d: d["_rrf"], reverse=True)
+
+
+async def _gather_bank_docs(
+    mddb: MddbClient,
+    banks: list[MemoryBank],
+    q: str,
+    limit: int,
+    include_inactive: bool,
+    fts: bool,
+) -> list[tuple[list[dict[str, Any]], bool, float]]:
+    """Plane-gated fan-out shared by the vector and fts-first phases —
+    same ADA_PLANE_CONCURRENCY semaphore discipline as the original
+    inline gather (MEM-3022: mddb-cms caps concurrent searches)."""
+    plane_sems: dict[str, asyncio.Semaphore] = {}
+
+    async def _gated(b: MemoryBank):
+        plane = _collection_plane(b.mddb_collection)
+        sem = plane_sems.setdefault(
+            plane, asyncio.Semaphore(ADA_PLANE_CONCURRENCY))
+        async with sem:
+            if fts:
+                return await _timed_bank_docs_fts(
+                    mddb, b, q, limit, include_inactive)
+            return await _timed_bank_docs(
+                mddb, b, q, limit, include_inactive)
+
+    return list(await asyncio.gather(*(_gated(b) for b in banks)))
+
+
+async def _search_banks_fts_first(
+    mddb: MddbClient,
+    banks: list[MemoryBank],
+    q: str,
+    limit: int,
+    include_inactive: bool,
+) -> tuple[list[tuple[list[dict[str, Any]], bool, float]], dict[str, Any]]:
+    """Two-phase fan-out for ADA_MEMORY_SEARCH_MODE='fts-first'.
+    Phase 1: FTS-only. If any bank's best raw bm25f score clears
+    ADA_FTS_FIRST_THR the vector leg is skipped entirely (~30ms p50);
+    otherwise phase 2 runs vector and per-bank lists fuse via RRF.
+    Returns (per-bank (docs, degraded, elapsed) in banks order, meta)."""
+    fts_results = await _gather_bank_docs(
+        mddb, banks, q, limit, include_inactive, fts=True)
+    max_raw = max(
+        (float(d.get("_fts_raw") or 0.0)
+         for docs, _deg, _el in fts_results for d in docs),
+        default=0.0)
+    confident = max_raw >= ADA_FTS_FIRST_THR
+    if confident:
+        # Single-list RRF per bank: gives every doc a _rrf rank score so
+        # the cross-bank merge orders by within-bank rank (bench parity —
+        # absolute bm25f norms are not comparable across collections of
+        # different sizes; without this, giant KB banks crowd out the
+        # curated memory banks). hit["score"] stays the normalized bm25f
+        # for the recall/draft gates.
+        return [
+            (_rrf_merge([docs]), deg, elapsed)
+            for docs, deg, elapsed in fts_results
+        ], {
+            "search_mode": "fts-first", "fts_first_confident": True,
+            "fts_first_max_raw": round(max_raw, 3)}
+    vec_results = await _gather_bank_docs(
+        mddb, banks, q, limit, include_inactive, fts=False)
+    merged: list[tuple[list[dict[str, Any]], bool, float]] = []
+    for b, (fdocs, fdeg, fel), (vdocs, vdeg, vel) in zip(
+            banks, fts_results, vec_results):
+        deg = fdeg or vdeg
+        elapsed = fel + vel
+        docs = (vdocs if mddb.is_ops_routed(b.mddb_collection)
+                else _rrf_merge([vdocs, fdocs]))
+        merged.append((docs, deg, elapsed))
+    return merged, {
+        "search_mode": "fts-first", "fts_first_confident": False,
+        "fts_first_max_raw": round(max_raw, 3)}
+
+
 def _log_search_timing(
     bank_arg: str,
     n_banks: int,
@@ -634,10 +815,11 @@ def _log_search_timing(
     embed cache (or an ops-routed keyword path) served it."""
     logger.info(
         "memory_search timing bank=%s banks=%d total_ms=%.0f "
-        "per_bank_ms=%s hits=%d top_bank=%s degraded=%s",
+        "per_bank_ms=%s hits=%d top_bank=%s degraded=%s mode=%s",
         bank_arg, n_banks, total_s * 1000,
         json.dumps(per_bank_ms, sort_keys=True, separators=(",", ":")),
         len(hits), hits[0].get("bank") if hits else None, degraded,
+        ADA_MEMORY_SEARCH_MODE,
     )
 
 
@@ -787,20 +969,16 @@ async def memory_search(
                 else:
                     kept.append(b)
             banks = kept
-        plane_sems: dict[str, asyncio.Semaphore] = {}
-
-        async def _gated_bank_docs(b: MemoryBank):
-            plane = _collection_plane(b.mddb_collection)
-            sem = plane_sems.setdefault(
-                plane, asyncio.Semaphore(ADA_PLANE_CONCURRENCY))
-            async with sem:
-                return await _timed_bank_docs(
-                    mddb, b, q, limit, include_inactive)
-
+        fts_first = (ADA_MEMORY_SEARCH_MODE == "fts-first"
+                     and q and q != "*" and not include_inactive)
+        search_meta: dict[str, Any] = {}
         try:
-            results = await asyncio.gather(
-                *(_gated_bank_docs(b) for b in banks)
-            )
+            if fts_first:
+                results, search_meta = await _search_banks_fts_first(
+                    mddb, banks, q, limit, include_inactive)
+            else:
+                results = await _gather_bank_docs(
+                    mddb, banks, q, limit, include_inactive, fts=False)
         except asyncio.CancelledError:
             # Tool-level 8s budget fired — the paid path is degraded.
             # Still shadow so BGE health/latency is measured exactly
@@ -821,6 +999,10 @@ async def memory_search(
                 hit = _doc_to_hit(b, doc, registry.instance, include_inactive, with_bank=True)
                 if hit is None:
                     continue
+                if doc.get("_rrf") is not None:
+                    # Hybrid fallback: order by fused rank, keep the best
+                    # absolute leg score on hit["score"] for the gates.
+                    hit["_rrf"] = doc["_rrf"]
                 hits.append(hit)
                 used.append(doc)
             if used and not include_inactive and q and q != "*":
@@ -834,9 +1016,11 @@ async def memory_search(
             if _demoted_in_all(h):
                 h["archive"] = True
         hits.sort(key=lambda h: (not h.get("archive"),
-                                 float(h.get("score") or 0),
+                                 float(h.get("_rrf") or h.get("score") or 0),
                                  h.get("bank") in writable_banks),
                   reverse=True)
+        for h in hits:
+            h.pop("_rrf", None)
         hits = hits[: int(limit)]
         _log_search_timing(
             bank_spec if not fanout_all else "all", len(banks), per_bank_ms,
@@ -854,6 +1038,7 @@ async def memory_search(
             "count": len(hits),
             "hits": hits,
             "degraded": degraded,
+            **search_meta,
         }
         if degraded:
             # MEM-2986: name the failing banks + planes so the model (and
@@ -903,9 +1088,34 @@ async def memory_search(
             "degraded_banks": [b.name],
             "degraded_planes": ["cms"],
         }
+    fts_first = (ADA_MEMORY_SEARCH_MODE == "fts-first"
+                 and q and q != "*" and not include_inactive)
+    search_meta: dict[str, Any] = {}
     try:
-        docs, degraded, elapsed = await _timed_bank_docs(
-            mddb, b, q, limit, include_inactive)
+        if fts_first:
+            fdocs, fdeg, fel = await _timed_bank_docs_fts(
+                mddb, b, q, limit, include_inactive)
+            max_raw = max(
+                (float(d.get("_fts_raw") or 0.0) for d in fdocs),
+                default=0.0)
+            confident = max_raw >= ADA_FTS_FIRST_THR
+            search_meta = {
+                "search_mode": "fts-first",
+                "fts_first_confident": confident,
+                "fts_first_max_raw": round(max_raw, 3),
+            }
+            if confident:
+                docs, degraded, elapsed = fdocs, fdeg, fel
+            else:
+                vdocs, vdeg, vel = await _timed_bank_docs(
+                    mddb, b, q, limit, include_inactive)
+                degraded = fdeg or vdeg
+                elapsed = fel + vel
+                docs = (vdocs if mddb.is_ops_routed(b.mddb_collection)
+                        else _rrf_merge([vdocs, fdocs]))
+        else:
+            docs, degraded, elapsed = await _timed_bank_docs(
+                mddb, b, q, limit, include_inactive)
     except asyncio.CancelledError:
         _schedule_bge_shadow(
             q, [b], [], instance=registry.instance, degraded=True)
@@ -941,6 +1151,7 @@ async def memory_search(
         "hits": hits,
         "degraded": degraded,
         "plane": _collection_plane(b.mddb_collection),
+        **search_meta,
     }
     if degraded:
         out["degraded_banks"] = [b.name]

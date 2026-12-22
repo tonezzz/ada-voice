@@ -369,6 +369,46 @@ class MddbClient:
                 return None
         return None
 
+    async def fts_search(
+        self,
+        collection: str,
+        query: str,
+        limit: int = 5,
+        filter_meta: dict[str, list[str]] | None = None,
+    ) -> list[dict[str, Any]] | None:
+        """Keyword/full-text search via /v1/fts (bm25f). Returns doc dicts
+        with a raw bm25f `score` — NOT cosine-scale; callers must normalize
+        before mixing with vector scores. Returns None on failure so callers
+        can fall back to the vector/degraded path (MEM-3016)."""
+        payload: dict[str, Any] = {
+            "collection": collection,
+            "query": query,
+            "limit": limit,
+            "algorithm": "bm25f",
+            "fieldWeights": {
+                "content": 1.0,
+                "meta.subject": 3.0,
+                "meta.title": 3.0,
+                "meta.kind": 1.5,
+            },
+            "highlight": False,
+        }
+        if filter_meta:
+            payload["filterMeta"] = filter_meta
+        try:
+            resp = await self._read_post(collection, "/fts", payload)
+            resp.raise_for_status()
+            results = resp.json().get("results") or []
+            # /v1/fts returns the same {document, score} envelope as
+            # /v1/vector-search but score is raw bm25f, not cosine.
+            return [
+                {**(item.get("document") or {}), "score": item.get("score")}
+                for item in results
+            ]
+        except Exception as exc:
+            logger.error("mddb fts_search failed: %s", exc)
+            return None
+
     async def get_document(
         self, collection: str, key: str, lang: str = "en",
         prefer_leader: bool = False,
