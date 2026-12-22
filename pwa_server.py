@@ -2795,6 +2795,95 @@ async def call_tool(request: Request) -> dict:
                 "error": str(exc)}
 
 
+# -- Memory bench (lab/dev surface) -----------------------------------------
+# /memory-bench + /api/memory-bench give a zero-friction retrieval bench for
+# the phone/lab: run one query through the real ada_memory_search tool path
+# or raw MDDB /v1/fts + /v1/vector-search arms, with per-call latency.
+
+_BENCH_HIT_FIELDS = ("bank", "key", "subject", "title", "kind", "kind_key",
+                     "score", "last_verified", "use_count")
+
+
+def _bench_hit(doc: dict, content_chars: int = 400) -> dict:
+    out = {k: doc.get(k) for k in _BENCH_HIT_FIELDS if doc.get(k) is not None}
+    content = doc.get("content")
+    if isinstance(content, str):
+        out["content"] = content[:content_chars]
+    return out
+
+
+@app.post("/api/memory-bench")
+async def api_memory_bench(request: Request) -> dict:
+    """One-shot memory retrieval bench. Body:
+    {query, mode: "tool"|"raw", bank?, collection?, arm?: "fts"|"vector"|"both",
+     limit?}
+    mode=tool runs the real ada_memory_search path (instance bank registry);
+    mode=raw calls MDDB /v1/fts and/or /v1/vector-search directly."""
+    _require_api_key(request)
+    try:
+        payload = await request.json()
+    except Exception as exc:
+        raise HTTPException(status_code=422, detail=f"Invalid JSON: {exc}") from exc
+    query = str(payload.get("query") or "").strip()
+    if not query:
+        raise HTTPException(status_code=422, detail="query is required")
+    try:
+        limit = max(1, min(int(payload.get("limit") or 5), 20))
+    except (TypeError, ValueError):
+        limit = 5
+    mode = str(payload.get("mode") or "tool")
+    t0 = time.monotonic()
+    if mode == "tool":
+        bank = str(payload.get("bank") or "all")
+        tool_runner.session_caller_name = auth.caller_name(request)
+        try:
+            output = await tool_runner.execute(
+                "ada_memory_search",
+                {"query": query, "bank": bank, "limit": limit})
+        except Exception as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+        return {"mode": "tool", "bank": bank,
+                "duration_ms": round((time.monotonic() - t0) * 1000),
+                "output": output}
+    if mode != "raw":
+        raise HTTPException(status_code=422, detail="mode must be tool|raw")
+    collection = str(payload.get("collection") or "").strip()
+    if not collection:
+        raise HTTPException(status_code=422, detail="collection is required")
+    if tool_runner.mddb is None:
+        raise HTTPException(status_code=503, detail="mddb client not configured")
+    arm = str(payload.get("arm") or "both")
+    arms = [a for a in ("fts", "vector") if arm in (a, "both")]
+    if not arms:
+        raise HTTPException(status_code=422, detail="arm must be fts|vector|both")
+
+    async def _fts() -> tuple[float, list | None]:
+        s = time.monotonic()
+        docs = await tool_runner.mddb.fts_search(
+            collection=collection, query=query, limit=limit * 3)
+        return round((time.monotonic() - s) * 1000), docs
+
+    async def _vec() -> tuple[float, list | None]:
+        s = time.monotonic()
+        docs = await tool_runner.mddb.vector_search(
+            collection=collection, query=query, limit=limit * 3)
+        return round((time.monotonic() - s) * 1000), docs
+
+    runners = {"fts": _fts, "vector": _vec}
+    results = await asyncio.gather(*(runners[a]() for a in arms))
+    out_arms = {}
+    for a, (ms, docs) in zip(arms, results):
+        out_arms[a] = {
+            "latency_ms": ms,
+            "count": len(docs or []),
+            "degraded": docs is None,
+            "hits": [_bench_hit(d) for d in (docs or [])[:limit]],
+        }
+    return {"mode": "raw", "collection": collection, "query": query,
+            "duration_ms": round((time.monotonic() - t0) * 1000),
+            "arms": out_arms}
+
+
 # -- Webchat channel (boards WP widget, card webchat-lane-boards) -----------
 # channel=web sessions come from <ada-webchat-card> on the boards site.
 # Outbound push is quota-free: chat_send channel=web lands in

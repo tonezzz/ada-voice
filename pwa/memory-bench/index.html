@@ -1,0 +1,230 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Ada memory bench</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 15px/1.45 -apple-system, system-ui, sans-serif;
+         background: #0f1115; color: #e6e8ee; }
+  header { padding: 12px 16px; border-bottom: 1px solid #262a33;
+           display: flex; align-items: baseline; gap: 10px; }
+  header h1 { font-size: 17px; margin: 0; }
+  header .sub { color: #8a90a0; font-size: 12px; }
+  main { padding: 14px 16px 40px; max-width: 760px; margin: 0 auto; }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 10px; }
+  input, select { flex: 1 1 140px; min-width: 0; padding: 10px 12px;
+                  border-radius: 10px; border: 1px solid #333947;
+                  background: #171a21; color: #e6e8ee; font-size: 15px; }
+  input:focus, select:focus { outline: 1px solid #4f7cff; border-color: #4f7cff; }
+  button { padding: 10px 16px; border-radius: 10px; border: 0;
+           background: #2f6fed; color: #fff; font-size: 15px; font-weight: 600; }
+  button.ghost { background: #232833; color: #aab0c0; font-weight: 500; }
+  button:disabled { opacity: .5; }
+  .seg { display: flex; border: 1px solid #333947; border-radius: 10px; overflow: hidden; }
+  .seg button { border-radius: 0; background: transparent; color: #8a90a0;
+                padding: 10px 14px; flex: 1; }
+  .seg button.on { background: #2f6fed; color: #fff; }
+  .field { margin-bottom: 10px; }
+  .field label { display: block; font-size: 11px; text-transform: uppercase;
+                 letter-spacing: .06em; color: #8a90a0; margin-bottom: 4px; }
+  #keybar { display: none; margin-bottom: 12px; padding: 10px;
+            border: 1px solid #4a3b1f; border-radius: 10px; background: #1d1810; }
+  #keybar.show { display: block; }
+  #keybar .warn { color: #e0b45c; font-size: 12px; margin-bottom: 6px; }
+  .presets { display: flex; gap: 6px; flex-wrap: wrap; margin: 4px 0 14px; }
+  .presets button { background: #1c2230; color: #9db4e8; font-size: 12px;
+                    padding: 6px 10px; border-radius: 999px; }
+  #status { color: #8a90a0; font-size: 13px; margin: 6px 0 12px; min-height: 18px; }
+  .hit { border: 1px solid #262a33; border-radius: 12px; padding: 10px 12px;
+         margin-bottom: 10px; background: #14171e; }
+  .hit .meta { display: flex; gap: 8px; flex-wrap: wrap; align-items: baseline;
+               font-size: 12px; color: #8a90a0; margin-bottom: 4px; }
+  .hit .score { color: #6fd08c; font-weight: 700; }
+  .hit .bank { color: #7aa2f7; }
+  .hit .key { color: #9aa3b5; font-family: ui-monospace, monospace;
+              word-break: break-all; }
+  .hit .kind { color: #bb9af7; }
+  .hit .content { color: #c6cbda; white-space: pre-wrap; word-break: break-word; }
+  .arm { border: 1px solid #262a33; border-radius: 12px; padding: 12px; margin-bottom: 14px;
+         background: #14171e; }
+  .arm h2 { font-size: 13px; margin: 0 0 8px; color: #8a90a0;
+            text-transform: uppercase; letter-spacing: .05em; }
+  .arm .armmeta { font-size: 12px; color: #6fd08c; margin-bottom: 8px; }
+  details summary { cursor: pointer; color: #7aa2f7; font-size: 12px; }
+  pre { background: #0b0d12; padding: 10px; border-radius: 8px; overflow-x: auto;
+        font-size: 12px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>memory bench</h1>
+  <span class="sub" id="who"></span>
+</header>
+<main>
+  <div id="keybar">
+    <div class="warn">API key needed — paste it once (stored in this browser only).</div>
+    <div class="row">
+      <input id="apikey" type="password" placeholder="api key" autocomplete="off">
+      <button id="savekey">Save</button>
+    </div>
+  </div>
+
+  <div class="seg" id="mode">
+    <button data-m="tool" class="on">tool path</button>
+    <button data-m="raw">raw mddb</button>
+  </div>
+
+  <div class="row" style="margin-top:10px">
+    <div class="field" style="flex:1;margin:0">
+      <label id="targetlabel">bank</label>
+      <input id="target" value="all" list="banks">
+      <datalist id="banks">
+        <option value="all"><option value="home"><option value="general">
+        <option value="people"><option value="personal-tony">
+        <option value="personal"><option value="note"><option value="ideas">
+        <option value="purchase"><option value="tony-projects">
+        <option value="devin-kb"><option value="devin-handoff">
+        <option value="dev-scratch"><option value="documents">
+      </datalist>
+    </div>
+    <div class="field" style="flex:0 0 84px;margin:0">
+      <label>limit</label>
+      <input id="limit" type="number" value="5" min="1" max="20">
+    </div>
+  </div>
+  <div class="row" id="armrow" style="display:none">
+    <div class="field" style="flex:1;margin:0">
+      <label>arm</label>
+      <select id="arm">
+        <option value="both">fts + vector</option>
+        <option value="fts">fts (bm25f)</option>
+        <option value="vector">vector</option>
+      </select>
+    </div>
+  </div>
+
+  <div class="presets">
+    <button class="preset" data-q="where is the gate remote">gate remote</button>
+    <button class="preset" data-q="who is KK">who is KK</button>
+    <button class="preset" data-q="anker 737 charger">anker 737</button>
+    <button class="preset" data-q="what should I buy">purchase?</button>
+    <button class="preset" data-q="น้ำพุ">น้ำพุ</button>
+    <button class="preset" data-q="deploy ada-voice">deploy ada</button>
+  </div>
+
+  <div class="row">
+    <input id="q" placeholder="query…" autocomplete="off">
+    <button id="run">Run</button>
+  </div>
+  <div id="status"></div>
+  <div id="results"></div>
+</main>
+
+<script>
+const base = location.pathname.replace(/\/?memory-bench\/?$/, "");
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? "").replace(/[&<>"]/g,
+  c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+
+function apiKey() {
+  const p = new URLSearchParams(location.search).get("api_key");
+  if (p) { localStorage.setItem("ada_api_key", p); history.replaceState(null,"",location.pathname); }
+  return localStorage.getItem("ada_api_key") || "";
+}
+function needKey() { $("keybar").classList.add("show"); $("apikey").focus(); }
+$("savekey").onclick = () => {
+  if ($("apikey").value.trim()) { localStorage.setItem("ada_api_key", $("apikey").value.trim()); }
+  $("keybar").classList.remove("show"); run();
+};
+
+let mode = "tool";
+document.querySelectorAll("#mode button").forEach(b => b.onclick = () => {
+  mode = b.dataset.m;
+  document.querySelectorAll("#mode button").forEach(x => x.classList.toggle("on", x === b));
+  $("targetlabel").textContent = mode === "tool" ? "bank" : "collection";
+  $("target").value = mode === "tool" ? "all" : "ada-ha-bank-home";
+  $("armrow").style.display = mode === "raw" ? "" : "none";
+  $("target").removeAttribute("list");
+  if (mode === "tool") $("target").setAttribute("list", "banks");
+});
+document.querySelectorAll(".preset").forEach(b => b.onclick = () => { $("q").value = b.dataset.q; run(); });
+$("q").addEventListener("keydown", e => { if (e.key === "Enter") run(); });
+
+function hitHtml(h, i) {
+  const score = h.score != null ? `<span class="score">${Number(h.score).toFixed(3)}</span>` : "";
+  const bank = h.bank ? `<span class="bank">${esc(h.bank)}</span>` : "";
+  const kind = h.kind || h.kind_key ? `<span class="kind">${esc(h.kind || h.kind_key)}</span>` : "";
+  const subj = h.subject || h.title ? `<span>${esc(h.subject || h.title)}</span>` : "";
+  const key = h.key ? `<div class="key">${esc(h.key)}</div>` : "";
+  const body = h.content ? `<div class="content">${esc(h.content)}</div>` : "";
+  return `<div class="hit"><div class="meta">#${i + 1} ${score} ${bank} ${kind} ${subj}</div>${key}${body}</div>`;
+}
+
+async function run() {
+  const q = $("q").value.trim();
+  if (!q) { $("q").focus(); return; }
+  const key = apiKey();
+  if (!key) { needKey(); return; }
+  $("keybar").classList.remove("show");
+  $("run").disabled = true;
+  $("status").textContent = "running…";
+  $("results").innerHTML = "";
+  const body = { query: q, mode, limit: +$("limit").value || 5 };
+  if (mode === "tool") body.bank = $("target").value.trim() || "all";
+  else { body.collection = $("target").value.trim(); body.arm = $("arm").value; }
+  const t0 = performance.now();
+  try {
+    const resp = await fetch(`${base}/api/memory-bench`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Api-Key": key },
+      body: JSON.stringify(body),
+    });
+    const wall = Math.round(performance.now() - t0);
+    if (resp.status === 401 || resp.status === 403) { localStorage.removeItem("ada_api_key"); needKey(); return; }
+    const data = await resp.json();
+    if (!resp.ok) { $("status").textContent = `error ${resp.status}: ${data.detail || JSON.stringify(data)}`; return; }
+    render(data, wall);
+  } catch (e) {
+    $("status").textContent = `request failed: ${e}`;
+  } finally {
+    $("run").disabled = false;
+  }
+}
+
+function render(d, wall) {
+  const bits = [`wall ${wall}ms`, `mode=${d.mode}`];
+  if (d.duration_ms != null) bits.push(`server ${d.duration_ms}ms`);
+  $("status").textContent = bits.join(" · ");
+  const out = $("results");
+  if (d.mode === "raw") {
+    for (const [arm, a] of Object.entries(d.arms || {})) {
+      const div = document.createElement("div");
+      div.className = "arm";
+      const deg = a.degraded ? " · DEGRADED" : "";
+      div.innerHTML = `<h2>${esc(arm)} · ${a.latency_ms}ms · ${a.count} hits${deg}</h2>` +
+        (a.hits || []).map(hitHtml).join("");
+      out.appendChild(div);
+    }
+  } else {
+    const o = d.output || {};
+    const meta = [`bank=${d.bank}`];
+    for (const k of ["search_mode", "fts_first_confident", "fts_first_max_raw", "vector_leg", "duration_ms", "ok", "error"]) {
+      if (o[k] !== undefined) meta.push(`${k}=${typeof o[k] === "object" ? JSON.stringify(o[k]) : o[k]}`);
+    }
+    const div = document.createElement("div");
+    div.className = "arm";
+    div.innerHTML = `<h2>tool result · ${meta.map(esc).join(" · ")}</h2>` +
+      `<details><summary>raw output</summary><pre>${esc(JSON.stringify(o, null, 2).slice(0, 8000))}</pre></details>` +
+      (o.hits || []).map(hitHtml).join("");
+    out.appendChild(div);
+  }
+}
+
+$("run").onclick = run;
+if (!apiKey()) needKey();
+</script>
+</body>
+</html>
