@@ -37,6 +37,62 @@ def _cap_hit_content(hit: dict[str, Any]) -> dict[str, Any]:
     return hit
 
 
+# Aggregate result budget (card MEM-3002, session d31924678c payload
+# audit): per-hit caps still allow limit*N hits × ~2KB each — a bank='all'
+# search could return ~20KB the voice model can't usefully consume.
+# After ranking, shrink the lowest-score hits' content to the tail cap,
+# then drop tail hits entirely until the serialized result fits. Keys
+# always survive so the model can fetch the full doc.
+MEMORY_RESULT_MAX_CHARS = int(
+    os.environ.get("ADA_MEMORY_RESULT_MAX_CHARS", "8000"))
+MEMORY_RESULT_TAIL_CHARS = int(
+    os.environ.get("ADA_MEMORY_RESULT_TAIL_CHARS", "400"))
+
+
+def _result_json_chars(hits: list[dict[str, Any]]) -> int:
+    return len(json.dumps(hits, ensure_ascii=False))
+
+
+def _apply_result_budget(
+    hits: list[dict[str, Any]],
+) -> dict[str, Any] | None:
+    """Enforce MEMORY_RESULT_MAX_CHARS over the serialized hits list.
+    Returns a small meta dict when it changed anything, else None —
+    healthy results carry no extra payload (same convention as the
+    degraded-plane fields)."""
+    budget = MEMORY_RESULT_MAX_CHARS
+    if budget <= 0 or _result_json_chars(hits) <= budget:
+        return None
+    trimmed = 0
+    # Phase 1: shrink content on the lowest-score hits first (hits arrive
+    # score-desc, but don't rely on it — sort indices explicitly).
+    for i in sorted(
+            range(len(hits)),
+            key=lambda i: float(hits[i].get("score") or 0)):
+        h = hits[i]
+        content = h.get("content")
+        if (isinstance(content, str)
+                and len(content) > MEMORY_RESULT_TAIL_CHARS):
+            h["content"] = (
+                content[:MEMORY_RESULT_TAIL_CHARS].rstrip()
+                + f"\n… [budget-trimmed — key {h.get('key')} "
+                  "fetches the full doc]")
+            h["content_truncated"] = True
+            trimmed += 1
+        if _result_json_chars(hits) <= budget:
+            break
+    # Phase 2: still over — drop lowest-score tail hits (hits are
+    # score-desc; pop() removes the weakest). Always keep >=1.
+    dropped = 0
+    while len(hits) > 1 and _result_json_chars(hits) > budget:
+        hits.pop()
+        dropped += 1
+    if not trimmed and not dropped:
+        return None
+    return {"max_chars": budget, "content_trimmed": trimmed,
+            "hits_dropped": dropped}
+
+
 # Transcript-shaped hit guard (card ada-memory-hit-shape-guard,
 # context-growth debug run 2026-10-07 ~21:39): the 'devin' bank indexes
 # Devin session dumps — literal '=== MESSAGE 1 - System ===' chat
@@ -410,6 +466,7 @@ class MemoryMixin:
                 _frame_draft_hit(h)
             if h.pop("_archival", False):
                 _frame_archival_hit(h)
+        budget_meta = _apply_result_budget(hits)
         out: dict[str, Any] = {
             "bank": bank if scope_s == "banks" else scope_s,
             "scope": scope_s,
@@ -418,6 +475,8 @@ class MemoryMixin:
             "degraded": degraded,
             **out_meta,
         }
+        if budget_meta:
+            out["result_budget"] = budget_meta
         if hits_error:
             out["error"] = hits_error
         if suppressed:

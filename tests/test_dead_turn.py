@@ -320,6 +320,65 @@ class MemoryHitTruncationTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("content_truncated", hit)
         self.assertFalse(out["degraded"])
 
+    @staticmethod
+    def _fat_bank_hits(n=5, size=3000):
+        return [{
+            "key": f"general/fact-{i}", "score": 0.9 - i * 0.01,
+            "subject": f"fact {i}", "kind": "fact",
+            "content": f"fact {i} " + "x" * size,
+        } for i in range(n)]
+
+    async def test_result_budget_trims_weakest_hit_content(self):
+        # MEM-3002: 5 hits × ~3KB content ≈ 15KB serialized — over the
+        # 8000-char aggregate budget. Weakest hits shrink to the tail
+        # cap first; keys survive for full-doc fetch.
+        hits = self._fat_bank_hits()
+        with patch(
+            "backend.memory_ops.memory_search",
+            AsyncMock(return_value={"hits": hits, "degraded": False}),
+        ):
+            runner = _FakeRunner(mddb=MagicMock())
+            out = await runner.ada_memory_search(
+                "fact", bank="all", limit=5, scope="banks")
+        self.assertIn("result_budget", out)
+        meta = out["result_budget"]
+        self.assertGreater(meta["content_trimmed"], 0)
+        self.assertEqual(meta["hits_dropped"], 0)
+        # Strongest hit keeps its full (per-hit capped) content.
+        self.assertGreater(len(out["hits"][0]["content"]), 1000)
+        # Weaker hits were trimmed to ~the tail cap.
+        self.assertLess(len(out["hits"][-1]["content"]), 600)
+        for h in out["hits"]:
+            self.assertTrue(h["key"].startswith("general/fact-"))
+        import json as _json
+        self.assertLess(
+            len(_json.dumps(out["hits"], ensure_ascii=False)), 9000)
+
+    async def test_result_budget_drops_tail_hits_when_still_over(self):
+        hits = self._fat_bank_hits(n=5, size=1900)
+        with patch(
+            "backend.memory_ops.memory_search",
+            AsyncMock(return_value={"hits": hits, "degraded": False}),
+        ), patch(
+            "backend.tool_runner.memory.MEMORY_RESULT_MAX_CHARS", 1500,
+        ):
+            runner = _FakeRunner(mddb=MagicMock())
+            out = await runner.ada_memory_search(
+                "fact", bank="all", limit=5, scope="banks")
+        meta = out["result_budget"]
+        self.assertGreater(meta["hits_dropped"], 0)
+        self.assertEqual(out["count"], len(out["hits"]))
+        self.assertGreaterEqual(len(out["hits"]), 1)
+        # Highest-score hit always survives.
+        self.assertEqual(out["hits"][0]["key"], "general/fact-0")
+
+    async def test_result_budget_untouched_when_under(self):
+        runner = _FakeRunner(chaba=_FakeChaba([{
+            "key": "car", "name": "KK", "score": 0.9,
+            "text": "plate 5ขว 6249", "at": "x"}]))
+        out = await runner.ada_memory_search("plate", scope="guest")
+        self.assertNotIn("result_budget", out)
+
 
 if __name__ == "__main__":
     unittest.main()
