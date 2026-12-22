@@ -1145,7 +1145,12 @@ async def voice_socket(ws: WebSocket) -> None:
         logger.warning("ws connect denied (auth) client=%s", client)
         await ws.close(code=4401)
         return
-    await ws.accept()
+    # Cross-origin browser widgets can't set WS headers or ride the
+    # session cookie — they carry the member key in the ada-key.*
+    # subprotocol token (auth.websocket_caller). Echo 'ada-auth' back
+    # when offered so the handshake completes with a negotiated
+    # subprotocol; header/query/cookie auth is unaffected.
+    await ws.accept(subprotocol=auth.ws_accept_subprotocol(ws.headers))
     session_id = uuid.uuid4().hex[:10]
     caller_name = auth.websocket_caller(ws) or None
     # If the session key was issued bound to an HA person (invite ha_person),

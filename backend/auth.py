@@ -577,6 +577,37 @@ def _presented_device(headers: Any, query: Any) -> str:
             or _str_or_empty(query.get("device_id") if query is not None else ""))
 
 
+# WS subprotocol auth (SEC-3081): browsers cannot set WS headers, and a
+# cross-origin widget (ada-webchat-card on the boards site) gets no
+# cookie either — so the member key rides the Sec-WebSocket-Protocol
+# offer as 'ada-key.<key>' next to the 'ada-auth' marker the server
+# echoes back. Handshake headers never reach uvicorn's request-line log,
+# keeping the key out of the journal entirely.
+WS_SUBPROTOCOL = "ada-auth"
+WS_KEY_PREFIX = "ada-key."
+
+
+def _ws_subprotocol_key(headers: Any) -> str:
+    """Member key from a 'ada-key.<key>' token in Sec-WebSocket-Protocol."""
+    for tok in _header_str(headers, "sec-websocket-protocol").split(","):
+        tok = tok.strip()
+        if tok.startswith(WS_KEY_PREFIX):
+            key = tok[len(WS_KEY_PREFIX):]
+            if key:
+                return key
+    return ""
+
+
+def ws_accept_subprotocol(headers: Any) -> str | None:
+    """Subprotocol to pass to ws.accept(): WS_SUBPROTOCOL when the client
+    offered it, else None (no Sec-WebSocket-Protocol response header)."""
+    offered = {
+        t.strip()
+        for t in _header_str(headers, "sec-websocket-protocol").split(",")
+    }
+    return WS_SUBPROTOCOL if WS_SUBPROTOCOL in offered else None
+
+
 def caller_name(request: Any) -> str | None:
     """Return the authenticated caller name for a request, or None."""
     keys = _parse_keys()
@@ -659,18 +690,21 @@ def redeem_token(token: str) -> tuple[str, str, str, str | None] | None:
 
 def websocket_caller(ws: Any) -> str | None:
     """Resolve the caller name for a websocket: x-api-key header →
-    ?api_key= query → session cookie → name. None when keys are configured
-    and no identity resolves. "" is the anonymous sentinel — only when
-    auth is NOT configured; a configured deployment whose live map is
-    empty (e.g. all keys pending) must not mint one.
+    ada-key.* subprotocol token → ?api_key= query → session cookie →
+    name. None when keys are configured and no identity resolves. ""
+    is the anonymous sentinel — only when auth is NOT configured; a
+    configured deployment whose live map is empty (e.g. all keys
+    pending) must not mint one.
 
-    The header path exists because ?api_key= lands in uvicorn's ws
-    handshake log line (backend/log_redact.py scrubs it, but headers
-    never reach the log at all)."""
+    The header/subprotocol paths exist because ?api_key= lands in
+    uvicorn's ws handshake log line (backend/log_redact.py scrubs it,
+    but headers never reach the log at all)."""
     keys = _parse_keys()
     if not keys:
         return None if configured() else ""
-    provided = (_header_str(getattr(ws, "headers", None), "x-api-key")
+    headers = getattr(ws, "headers", None)
+    provided = (_header_str(headers, "x-api-key")
+                or _ws_subprotocol_key(headers)
                 or _str_or_empty(ws.query_params.get("api_key")))
     name = keys.get(provided) if provided else None
     if name is None:

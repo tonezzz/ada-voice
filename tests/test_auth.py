@@ -98,6 +98,57 @@ class AuthTests(unittest.TestCase):
                 _ws(headers={"x-api-key": "tony-key"},
                     query={"api_key": "bad"})))
 
+    def test_websocket_authorized_by_subprotocol_key(self):
+        """ada-key.<key> WS subprotocol token — the webchat card's auth
+        channel (browsers can't set WS headers; the key stays out of the
+        URL uvicorn logs). SEC-3081."""
+        proto = {"sec-websocket-protocol": "ada-auth, ada-key.tony-key"}
+        with patch.dict(os.environ, KEYS_ENV, clear=True):
+            self.assertTrue(auth.websocket_authorized(_ws(headers=proto)))
+            self.assertEqual(
+                auth.websocket_caller(_ws(headers=proto)), "tony")
+            bad = {"sec-websocket-protocol": "ada-auth, ada-key.bad"}
+            self.assertFalse(auth.websocket_authorized(_ws(headers=bad)))
+            # x-api-key header still wins over the subprotocol token.
+            both = {"x-api-key": "michael-key",
+                    "sec-websocket-protocol": "ada-auth, ada-key.tony-key"}
+            self.assertEqual(
+                auth.websocket_caller(_ws(headers=both)), "michael")
+            # Subprotocol beats the legacy query param.
+            self.assertEqual(
+                auth.websocket_caller(
+                    _ws(headers=proto, query={"api_key": "bad"})),
+                "tony")
+            # Marker alone carries no key; cookie fallback still applies.
+            marker = {"sec-websocket-protocol": "ada-auth"}
+            self.assertFalse(auth.websocket_authorized(_ws(headers=marker)))
+
+    def test_ws_subprotocol_parsing_edges(self):
+        self.assertEqual(auth._ws_subprotocol_key(
+            {"sec-websocket-protocol": "ada-auth, ada-key.abc-123"}),
+            "abc-123")
+        self.assertEqual(auth._ws_subprotocol_key(
+            {"sec-websocket-protocol": "ada-key.only"}), "only")
+        self.assertEqual(auth._ws_subprotocol_key({}), "")
+        self.assertEqual(auth._ws_subprotocol_key(
+            {"sec-websocket-protocol": "ada-auth, other"}), "")
+        # 'ada-key' without the dot, or a suffix-lookalike, is not a key.
+        self.assertEqual(auth._ws_subprotocol_key(
+            {"sec-websocket-protocol": "ada-key, x-ada-key.y"}), "")
+
+    def test_ws_accept_subprotocol(self):
+        self.assertEqual(auth.ws_accept_subprotocol(
+            {"sec-websocket-protocol": "ada-auth, ada-key.k"}),
+            "ada-auth")
+        self.assertEqual(auth.ws_accept_subprotocol(
+            {"sec-websocket-protocol": "ada-key.k, ada-auth"}),
+            "ada-auth")
+        self.assertIsNone(auth.ws_accept_subprotocol({}))
+        self.assertIsNone(auth.ws_accept_subprotocol(
+            {"sec-websocket-protocol": "ada-key.k"}))
+        self.assertIsNone(auth.ws_accept_subprotocol(
+            {"sec-websocket-protocol": "other, ada-authx"}))
+
     def test_key_apps_roundtrip(self):
         import json
         import tempfile

@@ -60,22 +60,31 @@ path+query into `uvicorn.access` (every HTTP request) and `uvicorn.error`
 (the `WebSocket ... [accepted]` handshake line) — both land in
 `journalctl` on the host. Rules:
 
-- `/ws` auth prefers, in order: `x-api-key` header → session cookie →
-  `?api_key=` query (legacy fallback). Browser clients ride the
-  `ada_session` cookie minted by `POST /api/auth/session`; Python clients
-  use `backend.auth.ws_connect()` which sends `x-api-key`.
+- `/ws` auth prefers, in order: `x-api-key` header → `ada-key.<key>`
+  WS subprotocol token → `?api_key=` query (legacy fallback) → session
+  cookie. Browser clients ride the `ada_session` cookie minted by
+  `POST /api/auth/session`; Python clients use `backend.auth.ws_connect()`
+  which sends `x-api-key`; the cross-origin `<ada-webchat-card>` offers
+  `Sec-WebSocket-Protocol: ada-auth, ada-key.<key>` — browsers cannot
+  set WS headers and the lane is a different origin, so no cookie is
+  possible, but handshake headers never reach the request-line log.
 - Invite/redeem tokens travel in URL **paths** (`/i/<tok>`,
   `/redeem/<tok>`, `/api/invite/<tok>`) — unavoidable for member links,
   but they are bearer secrets all the same.
 - `backend/log_redact.py` scrubs both surfaces at the logger: secret
   query params (`api_key`, `token`, `key`, `secret`, `session`, …) and
   the token segments of the invite/redeem routes render as
-  `<redacted>` in access/ws log lines. `device_id`, `channel`,
-  `chat_id` stay visible for debugging.
-- The cross-origin `<ada-webchat-card>` still puts the member key in the
-  ws query (browsers cannot set WS headers and the lane is a different
-  origin, so no cookie) — the scrub filter is what keeps it out of the
-  journal.
+  `<redacted>` in access/ws log lines. `device_id=<v>` renders as
+  `device_id=dev-<sha256(v)[:12]>` — deterministic so the same device
+  still correlates across log lines, but the raw id never reaches the
+  journal: it is the second factor for device-bound keys
+  (`enforce_device` TOFU), and plaintext would complete the
+  (key, device) pair for anyone reading logs. `channel`, `chat_id`
+  stay visible for debugging. The AUTH path always sees the raw
+  `device_id` — only rendered log output is transformed.
+- `<ada-webchat-card>` keeps a `?api_key=` retry for lanes that predate
+  subprotocol auth (one fallback per connect, re-probing subprotocol on
+  the next) — the scrub filter covers that fallback.
 
 Found live 2026-12-22 (SEC-3013/SEC-2888): `?api_key=ada-…` from a
 Termux spike client sat plaintext in `journalctl -u ada-ha-tony`.

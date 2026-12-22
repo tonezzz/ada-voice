@@ -8,9 +8,14 @@
 //   <script src="https://LANE/cards/ada-webchat-card.js"></script>
 //   <ada-webchat-card lane="https://LANE" member="kk"></ada-webchat-card>
 //
-// Transport: ws(s)://LANE/ws?api_key=<member key>&channel=web
-//            &chat_id=web-<member>&mode=text — the REST text provider
-//            (same contract as the relays): {type:"text"} out,
+// Transport: ws(s)://LANE/ws?channel=web&chat_id=web-<member>&mode=text
+//            &device_id=<id> — the member key rides the WS subprotocol
+//            offer (Sec-WebSocket-Protocol: ada-auth, ada-key.<key>) so
+//            it never appears in the URL uvicorn logs (SEC-3081).
+//            Lanes that predate subprotocol auth refuse the keyless
+//            handshake; the card retries once with the legacy
+//            ?api_key= query and stays on it for that mount. The REST
+//            text provider contract is unchanged: {type:"text"} out,
 //            assistant_transcript_delta / tool_result / chat_push in.
 // WebSockets need no CORS; the one cross-origin fetch (invite redeem)
 // is gated by ADA_WEBCHAT_ORIGINS on the lane.
@@ -29,6 +34,10 @@
 // turns render ahead of new frames; a parked push that also flushed is
 // deduped by signature.
 
+// RFC 7230 token chars — the member key must be a valid WS subprotocol
+// token to ride the ada-key.* offer; anything else uses ?api_key=.
+const WS_TOKEN_RE = /^[A-Za-z0-9!#$%&'*+.^_`|~-]+$/;
+
 class AdaWebchatCard extends HTMLElement {
   constructor() {
     super();
@@ -38,6 +47,7 @@ class AdaWebchatCard extends HTMLElement {
     this._retry = 0;
     this._retryTimer = null;
     this._denied = false;
+    this._queryKey = false;   // last connect fell back to ?api_key=
     this._histWait = false;   // awaiting the history frame
     this._histDone = false;   // backfilled once this mount
     this._histTimer = null;
@@ -176,12 +186,27 @@ class AdaWebchatCard extends HTMLElement {
     this._status("connecting…");
     const scheme = lane.startsWith("https:") ? "wss" : "ws";
     const host = lane.replace(/^https?:\/\//, "");
+    // SEC-3081: prefer the subprotocol offer so the key never enters the
+    // URL. this._queryKey marks the previous connect as a ?api_key=
+    // fallback (see onclose/onopen) — or the key isn't a valid
+    // subprotocol token at all.
+    const keyOk = WS_TOKEN_RE.test(key);
+    const queryKey = this._queryKey || !keyOk;
     const url = `${scheme}://${host}/ws`
-      + `?api_key=${encodeURIComponent(key)}`
-      + `&channel=web&chat_id=${encodeURIComponent(this._chatId())}`
-      + `&mode=text&device_id=${encodeURIComponent(this._deviceId())}`;
-    const ws = new WebSocket(url);
+      + `?channel=web&chat_id=${encodeURIComponent(this._chatId())}`
+      + `&mode=text&device_id=${encodeURIComponent(this._deviceId())}`
+      + (queryKey ? `&api_key=${encodeURIComponent(key)}` : "");
+    const ws = new WebSocket(
+      url, keyOk ? ["ada-auth", `ada-key.${key}`] : []);
     this._ws = ws;
+    let opened = false;
+    ws.onopen = () => {
+      opened = true;
+      // A successful ?api_key= connect doesn't prove the lane lacks
+      // subprotocol auth (old lanes need it; new lanes only land here
+      // after a transient pre-open failure) — re-probe next connect.
+      if (queryKey) this._queryKey = false;
+    };
     ws.onmessage = (m) => {
       if (typeof m.data !== "string") return;
       try { this._onEvent(JSON.parse(m.data)); } catch (_) {}
@@ -191,6 +216,15 @@ class AdaWebchatCard extends HTMLElement {
       this._ws = null;
       this._finishStream();
       this._setComposer(false);
+      if (!queryKey && !opened) {
+        // Older lane: no subprotocol auth — the server refused the
+        // keyless handshake before open. Retry with the legacy
+        // ?api_key= query; onopen clears the mark so the next connect
+        // re-probes subprotocol auth.
+        this._queryKey = true;
+        this._connect();
+        return;
+      }
       if (e.code === 4401 || e.code === 4403) {
         this._denied = true;
         this._status("access denied — check your invite/key");
