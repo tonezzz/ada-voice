@@ -52,7 +52,7 @@ from backend import board_client
 from backend import chaba_memory
 from backend import lane_budget
 from backend import log_redact
-from backend.speaker_id import SpeakerIdentifier, SpeakerSession
+from backend.speaker_id import DEFAULT_THRESHOLD, SpeakerIdentifier, SpeakerSession
 
 # uvicorn logs the full path+query on every request and ws handshake —
 # ?api_key= and /i|/redeem/<token> paths are bearer secrets. Scrub them
@@ -1291,6 +1291,7 @@ async def voice_socket(ws: WebSocket) -> None:
     # identity as a system text turn and notify the browser.
     speaker_session: SpeakerSession | None = None
     speaker_identifier: SpeakerIdentifier | None = None
+    _on_owner_assertion = None
     # Test hook: ?no_speaker_id=1 disables voice identification for this
     # session — memory identity then falls back to the issued-key name, so
     # an admin can faithfully test a restricted-key (e.g. testo) experience.
@@ -1449,6 +1450,77 @@ async def voice_socket(ws: WebSocket) -> None:
             tool_runner.speaker_session = speaker_session
             provider_ref[0].speaker_session = speaker_session
             logger.info("session=%s speaker identification enabled", session_id)
+
+            # Device-biometric step-up (card honor-phone-native-app M3):
+            # the Chaba App sends {"type":"owner_assertion","ok":true}
+            # after BiometricPrompt BIOMETRIC_STRONG succeeds on-device.
+            # Voice score stays primary for "who" — this assertion elevates
+            # an ambiguous/unrecognized session to the key-pinned owner,
+            # logged via=biometric. Live voice ID keeps refining after;
+            # a confident different voice still wins the next turn.
+            async def _on_owner_assertion(ok: bool) -> None:
+                if not ok:
+                    conversation.log_event("owner_assertion_failed",
+                                           via="biometric")
+                    with suppress(Exception):
+                        await ws.send_text(json.dumps({
+                            "type": "owner_assertion_failed",
+                            "via": "biometric"}))
+                    return
+                owner_hp = tool_runner.session_owner_identity
+                owner_spk = (identifier.speaker_for_person(owner_hp)
+                             if owner_hp else None)
+                provider = provider_ref[0]
+                tr = provider.tool_runner
+                if owner_spk is not None:
+                    display = (identifier.get_display_name(owner_spk)
+                               or owner_spk)
+                    provider.current_speaker = owner_spk
+                    provider.current_speaker_ha_person = owner_hp
+                    provider.conversation.speaker_identity = owner_hp
+                    if tr is not None:
+                        tr.current_speaker_ha_person = owner_hp
+                    speaker_session.assert_identity(owner_spk)
+                    conversation.log_event(
+                        "owner_assertion", via="biometric",
+                        speaker=owner_spk, ha_person=owner_hp,
+                        confidence=1.0)
+                    with suppress(Exception):
+                        await ws.send_text(json.dumps({
+                            "type": "owner_asserted",
+                            "speaker": owner_spk,
+                            "display_name": display,
+                            "ha_person": owner_hp,
+                            "via": "biometric"}))
+                    with suppress(Exception):
+                        await provider.send_text_turn(
+                            "(system) The phone's on-device biometric gate "
+                            f"passed — {display} is holding the device "
+                            "(via=biometric, device-verified, not a voice "
+                            "match). Treat this session as the owner; voice "
+                            "ID may still refine who is speaking.")
+                else:
+                    # Owner key isn't bound to an enrolled voiceprint —
+                    # still clear any secondary-speaker state: the device
+                    # gate proved the key holder, and authorization was
+                    # already pinned to session_owner_identity at connect.
+                    provider.current_speaker_ha_person = owner_hp
+                    if tr is not None:
+                        tr.current_speaker_ha_person = owner_hp
+                    conversation.log_event(
+                        "owner_assertion", via="biometric",
+                        ha_person=owner_hp, voiceprint=None)
+                    with suppress(Exception):
+                        await ws.send_text(json.dumps({
+                            "type": "owner_asserted",
+                            "ha_person": owner_hp,
+                            "via": "biometric",
+                            "voiceprint": False}))
+                    with suppress(Exception):
+                        await provider.send_text_turn(
+                            "(system) The phone's on-device biometric gate "
+                            "passed (via=biometric, device-verified). This "
+                            "session belongs to the device owner.")
         except Exception as exc:
             logger.warning("session=%s speaker ID disabled: %s", session_id, exc)
 
@@ -1621,6 +1693,18 @@ async def voice_socket(ws: WebSocket) -> None:
                                 await ws.send_text(json.dumps({
                                     "type": "error", "message": f"register failed: {exc}",
                                 }))
+                        elif control.get("type") == "owner_assertion":
+                            # Chaba App biometric step-up (card
+                            # honor-phone-native-app M3): {"ok":true} after
+                            # on-device BiometricPrompt BIOMETRIC_STRONG.
+                            if _on_owner_assertion is None:
+                                await ws.send_text(json.dumps({
+                                    "type": "owner_assertion_failed",
+                                    "via": "biometric",
+                                    "reason": "speaker id disabled"}))
+                            else:
+                                await _on_owner_assertion(
+                                    bool(control.get("ok")))
                         elif control.get("type") == "image":
                             # Chat relays (LINE/TG) forward a user photo:
                             # {"type":"image","data":<b64>,"mime",
@@ -2441,6 +2525,56 @@ async def enroll_speaker(request: Request) -> dict:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except Exception as exc:
         logger.warning("enroll speaker failed: %s", exc)
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@app.post("/api/speakers/match")
+async def match_speaker(request: Request) -> dict:
+    """Identify a speaker from base64-encoded PCM16 audio — the Chaba
+    Phone identity-gate clip path (card honor-phone-native-app item 3).
+
+    Body: {"audio": "<base64 PCM16 16kHz mono>"} — same envelope as
+    /api/speakers/enroll. Runs the same threshold/margin/media-pool
+    decision as the live session path (identify_scored), so a ~3 s clip
+    answers "who is holding the phone" without touching a session.
+    """
+    _require_api_key(request)
+    if not SPEAKER_ID_ENABLED:
+        raise HTTPException(status_code=503, detail="speaker ID is disabled")
+    try:
+        payload = await request.json()
+        audio_b64 = str(payload.get("audio", ""))
+        if not audio_b64:
+            raise ValueError("audio (base64 PCM16) is required")
+        pcm16 = base64.b64decode(audio_b64)
+        # Minimum 1.5 s of audio (48 000 bytes at 16 kHz 16-bit) — same
+        # floor as enroll; the app gate records ~3 s.
+        if len(pcm16) < 48000:
+            raise ValueError(
+                f"audio too short: {len(pcm16) / 32000:.1f}s, need at least 1.5s"
+            )
+        identifier = SpeakerIdentifier.get()
+        name, conf, best, best_score = identifier.identify_scored(pcm16)
+        out = {
+            "status": "ok",
+            "match": name,
+            "score": round(conf, 3),
+            "best": best,
+            "best_score": round(best_score, 3),
+            "threshold": DEFAULT_THRESHOLD,
+            "all_scores": identifier.score_audio(pcm16),
+        }
+        if name is not None:
+            out["ha_person"] = identifier.get_ha_person(name)
+            out["display_name"] = identifier.get_display_name(name)
+            out["media"] = identifier.is_media(name)
+        logger.info("speaker match via REST: match=%s score=%.3f",
+                    name, conf)
+        return out
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except Exception as exc:
+        logger.warning("match speaker failed: %s", exc)
         raise HTTPException(status_code=503, detail=str(exc)) from exc
 
 

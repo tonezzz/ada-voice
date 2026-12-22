@@ -1234,6 +1234,16 @@ class SpeakerSession:
     def current_speaker(self) -> str | None:
         return self._last_name
 
+    def assert_identity(self, name: str) -> None:
+        """Stamp an externally-asserted speaker (device biometric gate,
+        card honor-phone-native-app M3) as the current label with fresh
+        hit time, so staleness checks treat it like a live
+        identification. This is a prior, not a lock — the next voice
+        chunk re-identifies normally and a confident different voice
+        still wins."""
+        self._last_name = name
+        self._last_hit_at = time.monotonic()
+
     def speaker_age_s(self) -> float | None:
         """Seconds since the current speaker label last re-confirmed —
         None when nobody has been identified. Voiced chunks that keep
