@@ -402,10 +402,11 @@ async function connect() {
     machineVoice("Microphone ready. Establishing channel.");
     const scheme = location.protocol === "https:" ? "wss" : "ws";
     const basePath = appBasePath();
-    const key = getApiKey();
+    // Auth rides the ada_session cookie minted by ensureSession() above —
+    // never put api_key in the ws URL: uvicorn logs the full handshake
+    // query string into the journal (SEC-3013/SEC-2888).
     const wsUrl = `${scheme}://${location.host}${basePath}/ws`
-      + `?device_id=${encodeURIComponent(getDeviceId())}`
-      + (key ? `&api_key=${encodeURIComponent(key)}` : "");
+      + `?device_id=${encodeURIComponent(getDeviceId())}`;
     socket = new WebSocket(wsUrl);
     socket.binaryType = "arraybuffer";
     socket.onopen = () => { setStatus("Connecting to AI…");

@@ -31,6 +31,11 @@ from .visual_habits import VisualHabitService
 from .live_manager import LiveSessionManager
 from .home_assistant import HomeAssistantClient
 from .office_lights import OfficeLightMonitor
+from . import log_redact
+
+# uvicorn logs full path+query per request/ws handshake — keep any
+# credential-bearing params out of journal (SEC-3013/SEC-2888).
+log_redact.install()
 
 ROOT = Path(__file__).resolve().parents[1]
 LOG_DIR = Path(os.environ.get("ADA_LOG_DIR", ROOT / "logs"))

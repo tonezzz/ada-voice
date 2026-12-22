@@ -560,8 +560,21 @@ def _check_session(token: str, keys: dict[str, str]) -> str | None:
         return None
 
 
+def _str_or_empty(value: Any) -> str:
+    return value if isinstance(value, str) else ""
+
+
+def _header_str(headers: Any, name: str) -> str:
+    """Header value as str ("" when absent or a non-str test fake)."""
+    try:
+        return _str_or_empty(headers.get(name)) if headers is not None else ""
+    except Exception:
+        return ""
+
+
 def _presented_device(headers: Any, query: Any) -> str:
-    return headers.get("x-device-id") or query.get("device_id") or ""
+    return (_header_str(headers, "x-device-id")
+            or _str_or_empty(query.get("device_id") if query is not None else ""))
 
 
 def caller_name(request: Any) -> str | None:
@@ -645,15 +658,20 @@ def redeem_token(token: str) -> tuple[str, str, str, str | None] | None:
 
 
 def websocket_caller(ws: Any) -> str | None:
-    """Resolve the caller name for a websocket (api_key → name, else session
-    cookie → name). None when keys are configured and no identity resolves.
-    "" is the anonymous sentinel — only when auth is NOT configured; a
-    configured deployment whose live map is empty (e.g. all keys pending)
-    must not mint one."""
+    """Resolve the caller name for a websocket: x-api-key header →
+    ?api_key= query → session cookie → name. None when keys are configured
+    and no identity resolves. "" is the anonymous sentinel — only when
+    auth is NOT configured; a configured deployment whose live map is
+    empty (e.g. all keys pending) must not mint one.
+
+    The header path exists because ?api_key= lands in uvicorn's ws
+    handshake log line (backend/log_redact.py scrubs it, but headers
+    never reach the log at all)."""
     keys = _parse_keys()
     if not keys:
         return None if configured() else ""
-    provided = ws.query_params.get("api_key") or ""
+    provided = (_header_str(getattr(ws, "headers", None), "x-api-key")
+                or _str_or_empty(ws.query_params.get("api_key")))
     name = keys.get(provided) if provided else None
     if name is None:
         session = ws.cookies.get(SESSION_COOKIE, "")
@@ -667,4 +685,39 @@ def websocket_authorized(ws: Any) -> bool:
     name = websocket_caller(ws)
     if name is None:
         return False
-    return enforce_device(name, _presented_device({}, ws.query_params)) is not None
+    return enforce_device(
+        name,
+        _presented_device(getattr(ws, "headers", None), ws.query_params),
+    ) is not None
+
+
+_WS_HEADER_KW: str | None = None
+
+
+def _ws_header_kwarg() -> str:
+    """websockets.connect() header kwarg name: `additional_headers` on the
+    new asyncio client (websockets >=14), `extra_headers` on the legacy
+    client (<14)."""
+    global _WS_HEADER_KW
+    if _WS_HEADER_KW is None:
+        try:
+            import websockets
+            major = int(str(websockets.__version__).split(".")[0])
+            _WS_HEADER_KW = ("additional_headers" if major >= 14
+                             else "extra_headers")
+        except Exception:
+            _WS_HEADER_KW = "extra_headers"
+    return _WS_HEADER_KW
+
+
+def ws_connect(url: str, api_key: str | None = None, **kwargs: Any) -> Any:
+    """websockets.connect() carrying the caller key as an x-api-key header
+    instead of a ?api_key= query param (query strings land in server
+    access/ws logs — backend/log_redact.py). Returns the connect
+    awaitable/async-CM untouched so callers can `await` or `async with`.
+    """
+    import websockets
+    if not api_key:
+        return websockets.connect(url, **kwargs)
+    return websockets.connect(
+        url, **{_ws_header_kwarg(): {"x-api-key": api_key}}, **kwargs)

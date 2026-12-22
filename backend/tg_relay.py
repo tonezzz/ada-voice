@@ -582,10 +582,14 @@ class ChatSession:
         # text-lane-provider-routing: relay lanes are text-only by
         # nature — mode=text pins the REST text provider (metered per
         # call, no Live session); the backend also routes on channel.
-        url = (f"{ADA_WS_URL}?api_key={key}&channel=telegram"
+        url = (f"{ADA_WS_URL}?channel=telegram"
                f"&chat_id={self.chat_id}&mode=text")
-        self.ws = await websockets.connect(
-            url, max_size=8 * 1024 * 1024, ping_interval=20)
+        # x-api-key header, not ?api_key= — query strings land in the
+        # server's uvicorn ws/access log lines (SEC-3013/SEC-2888).
+        from backend.auth import ws_connect
+        self.ws = await ws_connect(
+            url, api_key=key,
+            max_size=8 * 1024 * 1024, ping_interval=20)
         self._rx_task = asyncio.create_task(self._reader())
 
     async def _reader(self) -> None:

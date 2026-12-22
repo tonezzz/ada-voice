@@ -13,10 +13,11 @@ def _request(headers=None, query=None, cookies=None):
     return req
 
 
-def _ws(query=None, cookies=None):
+def _ws(query=None, cookies=None, headers=None):
     ws = MagicMock()
     ws.query_params = query or {}
     ws.cookies = cookies or {}
+    ws.headers = headers or {}
     return ws
 
 
@@ -80,6 +81,22 @@ class AuthTests(unittest.TestCase):
             self.assertTrue(auth.websocket_authorized(_ws(query={"api_key": "tony-key"})))
             self.assertFalse(auth.websocket_authorized(_ws(query={"api_key": "bad"})))
             self.assertFalse(auth.websocket_authorized(_ws()))
+
+    def test_websocket_authorized_by_header_key(self):
+        """x-api-key header auth — keeps the key out of the ws URL that
+        uvicorn writes into its handshake log line (SEC-3013/SEC-2888)."""
+        with patch.dict(os.environ, KEYS_ENV, clear=True):
+            self.assertTrue(auth.websocket_authorized(
+                _ws(headers={"x-api-key": "tony-key"})))
+            self.assertFalse(auth.websocket_authorized(
+                _ws(headers={"x-api-key": "bad"})))
+            self.assertEqual(
+                auth.websocket_caller(_ws(headers={"x-api-key": "michael-key"})),
+                "michael")
+            # Header wins over the query param, mirroring caller_name.
+            self.assertTrue(auth.websocket_authorized(
+                _ws(headers={"x-api-key": "tony-key"},
+                    query={"api_key": "bad"})))
 
     def test_key_apps_roundtrip(self):
         import json
@@ -399,6 +416,23 @@ class MemberInviteTests(unittest.TestCase):
                              "user-kk")
             auth.revoke_key("user-kk")
             self.assertIsNone(auth.enforce_device("user-kk", "dev-a"))
+
+    def test_websocket_header_key_and_device_binding(self):
+        """x-api-key + x-device-id headers satisfy a bound file-issued key;
+        device_id may still arrive as a query param."""
+        path = self._keys_file()
+        with patch.dict(os.environ, {"ADA_KEYS_FILE": path}, clear=True):
+            key = auth.create_key("user-kk")
+            auth.bind_device("user-kk", "dev-a")
+            self.assertTrue(auth.websocket_authorized(_ws(
+                headers={"x-api-key": key, "x-device-id": "dev-a"})))
+            self.assertFalse(auth.websocket_authorized(_ws(
+                headers={"x-api-key": key, "x-device-id": "dev-b"})))
+            self.assertFalse(auth.websocket_authorized(_ws(
+                headers={"x-api-key": key})))
+            self.assertTrue(auth.websocket_authorized(_ws(
+                headers={"x-api-key": key},
+                query={"device_id": "dev-a"})))
 
     def test_reinvite_resurrects_revoked(self):
         path = self._keys_file()
