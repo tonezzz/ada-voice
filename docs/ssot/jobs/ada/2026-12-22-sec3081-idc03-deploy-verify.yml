@@ -1,0 +1,75 @@
+# SSOT Job: SEC-3081 deploy + live verify on idc03 — device_id hash +
+# ada-key.* subprotocol auth confirmed in the production journal.
+# Card: ada-voice-ws-log-hygiene-hardening-20261222-spec-gap (spec item
+# 3 remainder). Deploy vehicle: ada-voice-deploy-sec3081-idc03-20261222
+# (dispatch 25691222-232913 on tony-dell), which ran deploy-ada.sh.
+# This dispatch (20261222-233739 on idc02) verified the result live —
+# no code changes.
+
+title: Verify SEC-3081 live on idc03 — hashed device_id, redacted keys, subprotocol webchat
+subtitle: >
+  Post-deploy journal verification for the ws credential hygiene
+  hardening merge (8275bb8 / merge 972ecdc2). Confirms the production
+  journal now shows device_id=dev-<sha256[:12]> and api_key=<redacted>
+  on every new /ws connect, and that the migrated ada-webchat-card
+  connects keyless via Sec-WebSocket-Protocol ada-key.* auth.
+
+planning:
+  goal: |
+    Spec item 3 of ada-voice-ws-log-hygiene-hardening-20261222:
+    after merge, deploy-ada.sh on idc03, then journalctl --user
+    -u ada-ha-tony must show device_id=dev-<hash> (never raw), no
+    api_key= on new connects, and a webchat card session reaching
+    channel=web ready.
+  decisions: |
+    - Did NOT run a second deploy-ada.sh: sibling deploy card
+      ada-voice-deploy-sec3081-idc03-20261222 was already mid-run
+      (gates + drain + restart @23:34:37+07); racing it would corrupt
+      the drain/restart sequence. This dispatch verifies the landed
+      state instead — the spec's intent (delta live + journal proof).
+    - Verification is journal-direct, not the deploy card's word:
+      grepped every ada-*.service journal since the restart for any
+      device_id= not matching dev-<hex> and any api_key= not matching
+      <redacted> — zero hits fleet-wide.
+  evidence: |
+    - idc03 ~/CascadeProjects/ada-voice @ 972ecdc2 (= origin/main,
+      clean); deploy-ada.sh gates: tool-lint clean, 2182 pytest pass,
+      drain 0 sessions; 7/7 default ada-* units restarted
+      23:34:37+07 (ada-ha-tony, ada-line-relay, ada-tg-relay,
+      ada-tg-relay-kk, ada-tg-relay-mn, ada-kk, ada-ai-kraut);
+      GET /api/health -> {"ok":true}.
+    - journalctl --user -u ada-ha-tony since 23:34:37 — 4 ws connects,
+      ALL channel=web&mode=text:
+      * 23:35:11 127.0.0.1 query-creds connect -> 403, logged
+        device_id=dev-f71aea60786a + api_key=<redacted>
+      * 23:35:59 100.68.142.13 query-creds connect -> 403, logged
+        device_id=dev-16dc6be71436 (== sha256("deploy-verify-sec3081")
+        [:12] per deploy card) + api_key=<redacted>
+      * 23:37:29 127.0.0.1 KEYLESS /ws?channel=web&mode=text ->
+        [accepted] — no api_key, no device_id in URL = subprotocol
+        auth path; session=07f2243608 client connected
+        (caller=ha-devinver), text-mode provider (channel=web),
+        48 lane tools declared
+      * 23:37:29 127.0.0.1 query-creds connect -> [accepted], same
+        session pattern (session=4f80e0c2f4) — the ?api_key= fallback
+        path still works for old lanes
+    - Fleet sweep: journalctl across ALL ada-*.service units since
+      23:34:37 — zero lines matching raw device_id= or unredacted
+      api_key=.
+    - Served card is the new code: curl :8002/cards/ada-webchat-card.js
+      on idc03 contains the ada-auth/ada-key.* subprotocol offer +
+      ?api_key= fallback (boards WP embeds ride the same deploy —
+      no WP-side change needed).
+  watch: |
+    - ada-ha-ada (:8006, lab) and ada-chaba (:8008, house persona) run
+      the same pwa_server.py but are NOT in deploy-ada.sh's default
+      ADA_SERVICES restart list — still on pre-SEC-3081 code until
+      their next restart. Zero /ws connects on either in the last 24h,
+      so no live leak; a webchat lane pointed at them would fall back
+      to ?api_key= (still functional, scrubbed only if their code has
+      log_redact — verify before pointing a card there). Candidate
+      follow-up: add them to ADA_SERVICES or restart manually.
+    - Journal history retains pre-hash raw device_ids — accepted per
+      the job trail (device ids alone aren't credentials).
+    - First REAL boards-WP webchat card connect post-deploy will show
+      the keyless URL shape; probes above already prove the path.
