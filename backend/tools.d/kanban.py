@@ -248,6 +248,7 @@ _CARD_ID = re.compile(r"^[a-z0-9][a-z0-9._-]{0,80}$", re.IGNORECASE)
 _READ_LIMIT_DEFAULT = 12
 _READ_LIMIT_MAX = 40
 _TEXT_MAX = 480          # server truncates comms/answers at 500
+_ASK_URL_MAX = 600       # a URL inside an ask may extend the clip bound
 _TITLE_MAX = 80
 _ASK_MAX = 100
 _COMMS_KEEP = 10         # full-card read keeps the last N comms lines
@@ -255,6 +256,22 @@ _COMM_TEXT_MAX = 240
 _DEFAULT_COLUMNS = ("lab", "backlog", "doing", "review", "done")
 _PRODSEC_TAG = re.compile(r"(?i)prod|security|infra|deploy")
 _SECONDARY_OK = {"list", "read", "draft"}  # design §6: Tony-tier writes
+
+
+def _clip_keep_urls(text: Any, max_len: int) -> str:
+    """Truncate like text[:max_len] but never leave a URL half-cut —
+    session 2284d9bf35: an ask ending 'Please open https://' reached the
+    model URL-less and it invented kanban.chaba.ai. If the cut lands
+    inside a URL, extend to the URL's end (bounded by _ASK_URL_MAX) and
+    mark the clip with '…' so the model knows text was dropped."""
+    s = str(text or "")
+    if len(s) <= max_len:
+        return s
+    for m in re.finditer(r"https?://\S+", s):
+        if m.start() < max_len < m.end():
+            end = min(m.end(), _ASK_URL_MAX)
+            return s[:end] + ("…" if len(s) > end else "")
+    return s[:max_len] + "…"
 
 # ---- card-write schema (voice draft -> file) --------------------------
 # Mirror of the Chaba board card contract: board-api POST /card accepts
@@ -395,7 +412,7 @@ def _compact_card(c: dict[str, Any]) -> dict[str, Any]:
         row["open_requests"] = len(open_reqs)
         row["requests"] = [
             {"id": r.get("id"),
-             "ask": str(r.get("ask") or "")[:_ASK_MAX]}
+             "ask": _clip_keep_urls(r.get("ask"), _ASK_MAX)}
             for r in open_reqs
         ]
     comms = c.get("comms") or []
@@ -429,8 +446,8 @@ def _full_card(c: dict[str, Any]) -> dict[str, Any]:
     if reqs:
         row["requests"] = [
             {"id": r.get("id"), "status": r.get("status") or "open",
-             "ask": str(r.get("ask") or "")[:_ASK_MAX],
-             **({"answer": str(r.get("answer"))[:_ASK_MAX]}
+             "ask": _clip_keep_urls(r.get("ask"), _ASK_MAX),
+             **({"answer": _clip_keep_urls(r.get("answer"), _ASK_MAX)}
                 if r.get("answer") else {}),
              **({"to": r["to"]} if r.get("to") else {})}
             for r in reqs

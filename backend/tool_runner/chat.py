@@ -326,14 +326,25 @@ class ChatMixin:
         note = (f"[job {job_id}] chat_send "
                 f"{'DONE' if ok_any else 'FAILED'} — "
                 + "; ".join(summary_bits))
-        try:
-            key = os.environ.get("ADA_API_KEY", "")
-            req = urllib.request.Request(
-                os.environ.get("ADA_NOTIFY_URL",
-                               "http://127.0.0.1:8002/api/notify"),
-                data=json.dumps({"text": note, "urgent": "0"}).encode(),
-                headers={"Content-Type": "application/json",
-                         "x-api-key": key})
-            urllib.request.urlopen(req, timeout=10).read()
-        except Exception as exc:
-            logger.warning("chat_send notify failed: %s", exc)
+        # Session 2284d9bf35: during a Gemini Live flap /api/notify's
+        # notify_or_defer retry loop outlasts a 10s caller timeout — the
+        # job HAD delivered but Ada never heard the result and re-sent
+        # duplicates while claiming success. This is a background job,
+        # so wait longer and retry once before giving up.
+        key = os.environ.get("ADA_API_KEY", "")
+        notify_url = os.environ.get(
+            "ADA_NOTIFY_URL", "http://127.0.0.1:8002/api/notify")
+        payload = json.dumps(
+            {"text": note, "urgent": "0",
+             "session": str(self.session_id or "")}).encode()
+        for attempt in range(2):
+            try:
+                req = urllib.request.Request(
+                    notify_url, data=payload,
+                    headers={"Content-Type": "application/json",
+                             "x-api-key": key})
+                urllib.request.urlopen(req, timeout=45).read()
+                break
+            except Exception as exc:
+                if attempt == 1:
+                    logger.warning("chat_send notify failed: %s", exc)

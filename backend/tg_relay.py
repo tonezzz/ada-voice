@@ -1331,8 +1331,16 @@ class TgRelay:
                     await self.send_voice(
                         cid, ogg, str(body.get("caption") or ""),
                         int(body.get("duration_ms") or 0))
+                # KNB-3054: /send was silent on success — session
+                # 2284d9bf35 couldn't verify Telegram delivery from the
+                # journal (LINE relay logs every send; this one didn't).
+                logger.info(
+                    "/send ok: chat=%s text=%d photo=%s video=%s audio=%s",
+                    cid, len(str(body.get("text") or "")),
+                    bool(photo), bool(video), bool(audio_b64))
                 return JSONResponse({"ok": True, "chat_id": cid})
             except Exception as exc:
+                logger.warning("/send failed: chat=%s %s", cid, exc)
                 return JSONResponse({"ok": False, "error": str(exc)},
                                     status_code=502)
 

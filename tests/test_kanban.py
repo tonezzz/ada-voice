@@ -1286,3 +1286,40 @@ class QueueActionTest(unittest.IsolatedAsyncioTestCase):
             out = await board.run(_runner(), action="queue", id="idle")
         self.assertFalse(out["ok"], out)
         self.assertEqual(client.posts("/comment"), [])
+
+
+class ClipKeepUrlsTest(unittest.TestCase):
+    """KNB-3054: asks/answers clipped at _ASK_MAX must never leave a URL
+    half-cut — session 2284d9bf35's truncated ask made the model invent
+    kanban.chaba.ai. URLs extend the clip (bounded); every clip is marked."""
+
+    def test_short_text_untouched(self):
+        self.assertEqual(board._clip_keep_urls("hello", 100), "hello")
+
+    def test_plain_clip_marked(self):
+        out = board._clip_keep_urls("x" * 150, 100)
+        self.assertTrue(out.endswith("…"))
+        self.assertEqual(len(out), 101)
+
+    def test_url_inside_clip_is_completed(self):
+        ask = ("DONE WHEN needs your hands-on pass — please open "
+               "https://tony-dell.taila0626a.ts.net/apps/ada/ and verify")
+        out = board._clip_keep_urls(ask, board._ASK_MAX)
+        self.assertIn("https://tony-dell.taila0626a.ts.net/apps/ada/",
+                      out)
+        self.assertTrue(out.endswith("…"))
+
+    def test_url_beyond_clip_does_not_extend(self):
+        ask = "x" * 90 + " https://example.com/" + "y" * 200
+        out = board._clip_keep_urls(ask, 100)
+        # URL starts at 91 < 100 but ends ~115 > 100 -> extends to end.
+        self.assertIn("https://example.com/", out)
+
+    def test_ask_fields_use_clip(self):
+        card = {"id": "c", "title": "t", "column": "review",
+                "requests": [{"id": "r", "status": "open",
+                              "ask": ("please open "
+                                      "https://host.example/apps/x "
+                                      + "tail" * 40)}]}
+        row = board._full_card(card)
+        self.assertIn("https://host.example/apps/x", row["requests"][0]["ask"])
