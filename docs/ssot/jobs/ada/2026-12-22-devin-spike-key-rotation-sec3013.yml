@@ -1,0 +1,63 @@
+# SSOT Job: devin-spike-20261222 key rotation (SEC-3013 / SEC-2888)
+# Card: ada-voice-ws-api-key-leaks-into-uvicorn-2248c0-spec-gap.
+# Dispatch 20261222-212935-remainder-of-ada-voice-ws-api-.
+# Ops action executed live on idc03 — no code change; the log-scrub fix
+# itself landed earlier as 1a2280e (origin/main).
+
+title: Rotate devin-spike-20261222 after api_key journal leak
+subtitle: >
+  The Termux spike key's raw value sat in `journalctl --user -u
+  ada-ha-tony` WS handshake lines (pre-scrub). Per
+  docs/kb/ada-secrets-hygiene.md §3 the exposed secret is live until
+  rotated — scrub only stops NEW leakage.
+
+planning:
+  goal: |
+    Make the journal-exposed `ada-…` secret worthless while keeping the
+    spike client (phone ~/ada-spike.key, device_id=termux-spike)
+    working for the Phase-1 Kotlin port (card honor-phone-native-app).
+  decisions: |
+    - In-place secret swap in ~/.config/secrets/tony-ha/keys.json on
+      idc03 (ADA_KEYS_FILE for ada-ha-tony), NOT revoke+recreate:
+      auth.reinvite_key() resurrects a revoked name but keeps the SAME
+      key value, and create_key/import_key 409 on any taken name
+      (tombstones included) — the HTTP API cannot rotate a secret under
+      an existing name. Swapping entry["key"] preserves name, device
+      binding (termux-spike), issued date, and adds rotated_at audit.
+    - auth._key_entries() re-reads the file on every auth check — no
+      service restart or deploy needed for the rotation itself.
+    - New secret generated ON idc03 (secrets.token_urlsafe, same
+      `ada-` + 24-byte shape as auth.create_key) and delivered to the
+      phone over ssh stdin — the value never entered a transcript,
+      comms line, or git object.
+    - Rotated before the idc03 deploy of the scrub fix (checkout was
+      3 behind origin/main): safe because the only consumer is the
+      dormant Phase-0 spike script; nothing uses ?api_key= until
+      Phase-1, by which time deploy-ada.sh will have run. Old-key
+      exposure in journal history is unaffected by ordering.
+  files:
+    - idc03:~/.config/secrets/tony-ha/keys.json — devin-spike-20261222
+      .key replaced; .rotated_at="2026-12-22 21:33 (SEC-3013 journal
+      leak)" added; backup keys.json.bak-20261222-rotation (0600) kept
+    - phone:~/ada-spike.key — overwritten via `ssh -i
+      id_ed25519_phone -p 8022 tony@100.92.65.6` stdin redirect, mode
+      600 preserved
+  verify: |
+    On idc03 against http://127.0.0.1:8002 (device-bound key requires
+    x-device-id: termux-spike — enforce_device rejects bare key):
+    - NEW key (sha8 912a1867) -> GET /api/auth/keys = HTTP 200
+    - OLD leaked key (sha8 3515e6d8, recovered from journal
+      termux-spike lines) -> HTTP 401 — dead
+    - phone ~/ada-spike.key sha256[:8] = 912a1867 — matches new key
+    - keys.json re-parsed clean; only tony-ha/keys.json on idc03 holds
+      the name (swept all ~/.config/secrets/**/keys*.json)
+  watch: |
+    - idc03 ~/CascadeProjects/ada-voice was 3 behind origin/main at
+      rotation time — deploy-ada.sh still pending; until it runs, any
+      ?api_key= use re-leaks into journal (scrub not live). Deploy
+      before Phase-1 phone work.
+    - Journal history still contains the OLD key — now worthless, but
+      `journalctl --vacuum-*` or rotate+vacuum is optional scrub per
+      hygiene §3 step 2.
+    - ada-webchat-card intentionally still sends ?api_key= (cross-origin
+      widget, no headers/cookie) — protected by log_redact once deployed.
