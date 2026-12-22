@@ -8,10 +8,12 @@
 //   <script src="https://LANE/cards/ada-webchat-card.js"></script>
 //   <ada-webchat-card lane="https://LANE" member="kk"></ada-webchat-card>
 //
-// Transport: ws(s)://LANE/ws?api_key=<member key>&channel=web
-//            &chat_id=web-<member>&mode=text — the REST text provider
+// Transport: ws(s)://LANE/ws?channel=web&chat_id=web-<member>&mode=text
+//            — the REST text provider
 //            (same contract as the relays): {type:"text"} out,
 //            assistant_transcript_delta / tool_result / chat_push in.
+// The member key rides the ada-key.* subprotocol (or the legacy
+// ?api_key= query fallback) — never both in the URL.
 // WebSockets need no CORS; the one cross-origin fetch (invite redeem)
 // is gated by ADA_WEBCHAT_ORIGINS on the lane.
 //
@@ -28,6 +30,18 @@
 // history frame lands (or a short timeout on older lanes) so backfilled
 // turns render ahead of new frames; a parked push that also flushed is
 // deduped by signature.
+
+// WS key transport: offer the key as an ada-key.* subprotocol so it
+// never appears in the URL — uvicorn logs the handshake path?query
+// verbatim. Keys outside the HTTP-token set keep the legacy ?api_key=
+// query form (still accepted; the server scrubs it from its logs).
+const WS_KEY_TOKEN_RE = /^[A-Za-z0-9!#$%&'*+\-.^_`|~]+$/;
+function wsKeyAuth(key) {
+  if (key && WS_KEY_TOKEN_RE.test(key)) {
+    return { protocols: [`ada-key.${key}`], query: "" };
+  }
+  return { protocols: [], query: key ? `&api_key=${encodeURIComponent(key)}` : "" };
+}
 
 class AdaWebchatCard extends HTMLElement {
   constructor() {
@@ -176,11 +190,12 @@ class AdaWebchatCard extends HTMLElement {
     this._status("connecting…");
     const scheme = lane.startsWith("https:") ? "wss" : "ws";
     const host = lane.replace(/^https?:\/\//, "");
+    const keyAuth = wsKeyAuth(key);
     const url = `${scheme}://${host}/ws`
-      + `?api_key=${encodeURIComponent(key)}`
-      + `&channel=web&chat_id=${encodeURIComponent(this._chatId())}`
-      + `&mode=text&device_id=${encodeURIComponent(this._deviceId())}`;
-    const ws = new WebSocket(url);
+      + `?channel=web&chat_id=${encodeURIComponent(this._chatId())}`
+      + `&mode=text&device_id=${encodeURIComponent(this._deviceId())}`
+      + keyAuth.query;
+    const ws = new WebSocket(url, keyAuth.protocols);
     this._ws = ws;
     ws.onmessage = (m) => {
       if (typeof m.data !== "string") return;

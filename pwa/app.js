@@ -388,6 +388,19 @@ function scheduleReconnect() {
   reconnectTimer = setTimeout(() => { reconnectTimer = null; connect(); }, delay);
 }
 
+// WS key transport: offer the key as an ada-key.* subprotocol so it
+// never appears in the URL — uvicorn logs the handshake path?query
+// verbatim. Keys with characters outside the HTTP-token set can't ride
+// a subprotocol; those keep the legacy ?api_key= query form (the
+// server still accepts it and scrubs it from its own logs).
+const WS_KEY_TOKEN_RE = /^[A-Za-z0-9!#$%&'*+\-.^_`|~]+$/;
+function wsKeyAuth(key) {
+  if (key && WS_KEY_TOKEN_RE.test(key)) {
+    return { protocols: [`ada-key.${key}`], query: "" };
+  }
+  return { protocols: [], query: key ? `&api_key=${encodeURIComponent(key)}` : "" };
+}
+
 async function connect() {
   if (connectionInProgress || socket) return;
   connectionInProgress = true;
@@ -402,11 +415,11 @@ async function connect() {
     machineVoice("Microphone ready. Establishing channel.");
     const scheme = location.protocol === "https:" ? "wss" : "ws";
     const basePath = appBasePath();
-    const key = getApiKey();
+    const keyAuth = wsKeyAuth(getApiKey());
     const wsUrl = `${scheme}://${location.host}${basePath}/ws`
       + `?device_id=${encodeURIComponent(getDeviceId())}`
-      + (key ? `&api_key=${encodeURIComponent(key)}` : "");
-    socket = new WebSocket(wsUrl);
+      + keyAuth.query;
+    socket = new WebSocket(wsUrl, keyAuth.protocols);
     socket.binaryType = "arraybuffer";
     socket.onopen = () => { setStatus("Connecting to AI…");
       machineVoice("Channel open. Handing over to Ada.");

@@ -644,6 +644,65 @@ def redeem_token(token: str) -> tuple[str, str, str, str | None] | None:
     return name, key, base_path, redirect
 
 
+# WS key transport: browsers can't set headers on WebSocket, so the key
+# can also ride a Sec-WebSocket-Protocol token "ada-key.<key>" (echoed
+# back via accept(subprotocol=...)). The ?api_key= query form still
+# works for old clients but lands in uvicorn's request logs —
+# backend/log_redact.py redacts it there regardless.
+WS_KEY_SUBPROTOCOL_PREFIX = "ada-key."
+
+
+def _ws_header(ws: Any, name: str) -> str:
+    """Case-insensitive header read that tolerates test doubles —
+    MagicMock headers return non-str values which are treated as absent."""
+    headers = getattr(ws, "headers", None)
+    get = getattr(headers, "get", None)
+    if not callable(get):
+        return ""
+    try:
+        value = get(name)
+    except Exception:
+        return ""
+    return value if isinstance(value, str) else ""
+
+
+def _ws_offered_subprotocols(ws: Any) -> list[str]:
+    scope = getattr(ws, "scope", None)
+    if not isinstance(scope, dict):
+        return []
+    offered = scope.get("subprotocols") or []
+    return [p for p in offered if isinstance(p, str)]
+
+
+def websocket_subprotocol(ws: Any) -> str | None:
+    """The ada-key.* subprotocol the client offered, for accept() to echo.
+    Browsers require the server to select one of the offered protocols;
+    returning None lets accept() omit the header as before."""
+    for proto in _ws_offered_subprotocols(ws):
+        if proto.startswith(WS_KEY_SUBPROTOCOL_PREFIX):
+            return proto
+    return None
+
+
+def websocket_credentials(ws: Any) -> list[str]:
+    """api_key candidates from the WS handshake, most-trusted first:
+    x-api-key header, ada-key.* subprotocol, legacy ?api_key= query."""
+    creds: list[str] = []
+    header_key = _ws_header(ws, "x-api-key")
+    if header_key:
+        creds.append(header_key)
+    for proto in _ws_offered_subprotocols(ws):
+        if proto.startswith(WS_KEY_SUBPROTOCOL_PREFIX):
+            creds.append(proto[len(WS_KEY_SUBPROTOCOL_PREFIX):])
+    try:
+        query_key = ws.query_params.get("api_key")
+    except Exception:
+        query_key = None
+    if isinstance(query_key, str) and query_key:
+        creds.append(query_key)
+    return creds
+
+
 def websocket_caller(ws: Any) -> str | None:
     """Resolve the caller name for a websocket (api_key → name, else session
     cookie → name). None when keys are configured and no identity resolves.
@@ -653,8 +712,11 @@ def websocket_caller(ws: Any) -> str | None:
     keys = _parse_keys()
     if not keys:
         return None if configured() else ""
-    provided = ws.query_params.get("api_key") or ""
-    name = keys.get(provided) if provided else None
+    name = None
+    for cred in websocket_credentials(ws):
+        name = keys.get(cred)
+        if name is not None:
+            break
     if name is None:
         session = ws.cookies.get(SESSION_COOKIE, "")
         name = _check_session(session, keys) if session else None
@@ -667,4 +729,6 @@ def websocket_authorized(ws: Any) -> bool:
     name = websocket_caller(ws)
     if name is None:
         return False
-    return enforce_device(name, _presented_device({}, ws.query_params)) is not None
+    device = (_ws_header(ws, "x-device-id")
+              or ws.query_params.get("device_id") or "")
+    return enforce_device(name, device) is not None

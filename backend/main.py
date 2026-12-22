@@ -31,6 +31,7 @@ from .visual_habits import VisualHabitService
 from .live_manager import LiveSessionManager
 from .home_assistant import HomeAssistantClient
 from .office_lights import OfficeLightMonitor
+from . import log_redact
 
 ROOT = Path(__file__).resolve().parents[1]
 LOG_DIR = Path(os.environ.get("ADA_LOG_DIR", ROOT / "logs"))
@@ -58,6 +59,9 @@ logger = logging.getLogger("voice.backend")
 
 FRONTEND = ROOT / "frontend"
 app = FastAPI(title="Pi Full-Duplex Voice Prototype")
+# Scrub secrets from uvicorn's request logs (same guard as pwa_server —
+# covers ?api_key=/token paths if a client ever sends them here).
+log_redact.install()
 app.mount("/static", StaticFiles(directory=FRONTEND), name="static")
 pironman = PironmanClient()
 camera = CameraHub(fps=5)

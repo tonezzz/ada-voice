@@ -217,6 +217,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import inspect
 import json
 import os
 import re
@@ -230,6 +231,16 @@ import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from backend.mddb_planes import plane_base_for  # noqa: E402
+
+# websockets>=15 renamed the connect() header kwarg extra_headers ->
+# additional_headers; resolve once so the api_key rides a header, not
+# the ?api_key= query string (which lands in the backend's request logs).
+try:
+    _WS_HEADERS_KW = ("additional_headers" if "additional_headers" in
+                      inspect.signature(websockets.connect).parameters
+                      else "extra_headers")
+except Exception:
+    _WS_HEADERS_KW = "extra_headers"
 
 # Tool families for @-expansion in calls_any / calls / no_calls_except.
 TOOL_FAMILIES: dict[str, list[str]] = {
@@ -1797,9 +1808,8 @@ async def main() -> int:
 
     url = args.url or os.environ.get("ADA_LIVE_URL") or "ws://127.0.0.1:8002/ws"
     api_key = args.api_key or os.environ.get("ADA_API_KEY") or ""
-    if api_key:
-        sep = "&" if "?" in url else "?"
-        url = f"{url}{sep}api_key={api_key}"
+    # api_key goes in the x-api-key handshake header (see connect()),
+    # never the query string — uvicorn logs path?query verbatim.
     if args.text:
         sep = "&" if "?" in url else "?"
         url = f"{url}{sep}mode=text"
@@ -1842,8 +1852,9 @@ async def main() -> int:
     my_session: list[str] = [""]
 
     async def connect(target: str) -> Any:
+        kwargs = {_WS_HEADERS_KW: {"x-api-key": api_key}} if api_key else {}
         ws = await websockets.connect(target, max_size=8 * 1024 * 1024,
-                                      open_timeout=15)
+                                      open_timeout=15, **kwargs)
         # Total deadline on the ready-wait: a socket that stays chatty but
         # never sends 'ready' would otherwise loop forever and look like a
         # hang to the harness (found auditing the casting-suite stall).

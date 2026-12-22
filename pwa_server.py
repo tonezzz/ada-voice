@@ -48,6 +48,7 @@ from backend.document_check import DocumentCheckEngine
 from backend.document_check import decode_image as doc_decode_image
 from backend.memory_banks import get_registry
 from backend import auth
+from backend import log_redact
 from backend import board_client
 from backend import chaba_memory
 from backend import lane_budget
@@ -183,6 +184,10 @@ logging.basicConfig(
 logger = logging.getLogger("pwa_server")
 
 app = FastAPI(title="Ada iPad PWA backend")
+# Scrub secrets from uvicorn's request logs before the first request —
+# ?api_key= on /ws and the invite/redeem bearer paths must never land
+# in the journal (card ada-voice-ws-api-key-leaks-into-uvicorn).
+log_redact.install()
 ha_client = HomeAssistantClient()
 tool_runner = ToolRunner(ha_client)
 
@@ -1138,7 +1143,9 @@ async def voice_socket(ws: WebSocket) -> None:
         logger.warning("ws connect denied (auth) client=%s", client)
         await ws.close(code=4401)
         return
-    await ws.accept()
+    # Echo an offered ada-key.* subprotocol so browsers (which require
+    # the server to pick one) can authenticate without ?api_key=.
+    await ws.accept(subprotocol=auth.websocket_subprotocol(ws))
     session_id = uuid.uuid4().hex[:10]
     caller_name = auth.websocket_caller(ws) or None
     # If the session key was issued bound to an HA person (invite ha_person),

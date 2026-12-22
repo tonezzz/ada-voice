@@ -147,6 +147,7 @@ import asyncio
 import base64
 import hashlib
 import hmac
+import inspect
 import json
 import logging
 import os
@@ -160,6 +161,15 @@ import httpx
 import websockets
 
 logger = logging.getLogger("line_relay")
+
+# websockets>=15 renamed the connect() header kwarg extra_headers ->
+# additional_headers; resolve once so the api_key rides a header.
+try:
+    _WS_HEADERS_KW = ("additional_headers" if "additional_headers" in
+                      inspect.signature(websockets.connect).parameters
+                      else "extra_headers")
+except Exception:
+    _WS_HEADERS_KW = "extra_headers"
 
 LINE_API = os.environ.get("LINE_API_BASE", "https://api.line.me")
 CHANNEL_TOKEN = os.environ.get("LINE_CHANNEL_ACCESS_TOKEN", "")
@@ -872,8 +882,9 @@ class ChatSession:
     async def ensure(self) -> None:
         if self.ws is not None:
             return
-        url = (f"{self.ws_url}?api_key={_key_by_name(self.caller)}"
-               "&channel=line")
+        # api_key rides the x-api-key header, not the query string —
+        # ?api_key= lands in the backend's uvicorn request logs.
+        url = f"{self.ws_url}?channel=line"
         if self.chat_id:
             import urllib.parse
             url += "&chat_id=" + urllib.parse.quote(self.chat_id, safe="")
@@ -882,7 +893,8 @@ class ChatSession:
         # session). The backend also routes channel=line to it directly.
         url += "&mode=text"
         self.ws = await websockets.connect(
-            url, max_size=8 * 1024 * 1024, ping_interval=20)
+            url, max_size=8 * 1024 * 1024, ping_interval=20,
+            **{_WS_HEADERS_KW: {"x-api-key": _key_by_name(self.caller)}})
         self._rx_task = asyncio.create_task(self._reader())
 
     async def _reader(self) -> None:

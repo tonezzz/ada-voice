@@ -25,6 +25,18 @@
 const ACC_HOSTS = ["idc03", "tony-dell", "tony-omen", "idc02"];
 const ACC_NAME_RE = /^[a-z0-9._-]{1,64}$/;
 
+// WS key transport: offer the key as an ada-key.* subprotocol so it
+// never appears in the URL — uvicorn logs the handshake path?query
+// verbatim. Keys outside the HTTP-token set keep the legacy ?api_key=
+// query form (still accepted; the server scrubs it from its logs).
+const WS_KEY_TOKEN_RE = /^[A-Za-z0-9!#$%&'*+\-.^_`|~]+$/;
+function wsKeyAuth(key) {
+  if (key && WS_KEY_TOKEN_RE.test(key)) {
+    return { protocols: [`ada-key.${key}`], query: "" };
+  }
+  return { protocols: [], query: key ? `&api_key=${encodeURIComponent(key)}` : "" };
+}
+
 class AdaChatCard extends HTMLElement {
   constructor() {
     super();
@@ -162,15 +174,15 @@ class AdaChatCard extends HTMLElement {
     this._status("Connecting…");
     await this._ensureSession();
     const scheme = location.protocol === "https:" ? "wss" : "ws";
-    const key = this._apiKey();
     // channel=chat marks this as a text-channel session (like the
     // telegram/line relays): text-chat instructions, no voice stack —
     // and its turns carry the [chat] label in the shared voice+chat
     // history so Ada's voice sessions can read them.
+    const keyAuth = wsKeyAuth(this._apiKey());
     const url = `${scheme}://${location.host}${this._apiBase()}/ws`
       + `?device_id=${encodeURIComponent(this._deviceId())}&channel=chat`
-      + (key ? `&api_key=${encodeURIComponent(key)}` : "");
-    const ws = new WebSocket(url);
+      + keyAuth.query;
+    const ws = new WebSocket(url, keyAuth.protocols);
     this._ws = ws;
     ws.binaryType = "arraybuffer";
     ws.onmessage = (m) => {

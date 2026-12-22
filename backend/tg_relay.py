@@ -72,6 +72,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import inspect
 import json
 import logging
 import os
@@ -90,6 +91,15 @@ except ImportError:  # launched as `python backend/tg_relay.py`
     import trivial_gate
 
 logger = logging.getLogger("tg_relay")
+
+# websockets>=15 renamed the connect() header kwarg extra_headers ->
+# additional_headers; resolve once so the api_key rides a header.
+try:
+    _WS_HEADERS_KW = ("additional_headers" if "additional_headers" in
+                      inspect.signature(websockets.connect).parameters
+                      else "extra_headers")
+except Exception:
+    _WS_HEADERS_KW = "extra_headers"
 
 TG_API = os.environ.get("TELEGRAM_API_BASE", "https://api.telegram.org")
 BOT_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "")
@@ -582,10 +592,13 @@ class ChatSession:
         # text-lane-provider-routing: relay lanes are text-only by
         # nature — mode=text pins the REST text provider (metered per
         # call, no Live session); the backend also routes on channel.
-        url = (f"{ADA_WS_URL}?api_key={key}&channel=telegram"
+        # api_key rides the x-api-key header — ?api_key= would land in
+        # the backend's uvicorn request logs.
+        url = (f"{ADA_WS_URL}?channel=telegram"
                f"&chat_id={self.chat_id}&mode=text")
         self.ws = await websockets.connect(
-            url, max_size=8 * 1024 * 1024, ping_interval=20)
+            url, max_size=8 * 1024 * 1024, ping_interval=20,
+            **{_WS_HEADERS_KW: {"x-api-key": key}})
         self._rx_task = asyncio.create_task(self._reader())
 
     async def _reader(self) -> None:

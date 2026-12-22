@@ -1,0 +1,79 @@
+# SSOT Job: WS api_key no longer lands in uvicorn request logs.
+# Card: ada-voice-ws-api-key-leaks-into-uvicorn-2248c0.
+# Dispatch 20261222-204312-found-2026-12-22-during-chaba-.
+
+title: >
+  /ws handshake api_key leaked into journalctl via uvicorn's request
+  logs — auth moved to header/subprotocol + log redaction installed
+
+subtitle: >
+  journalctl -u ada-ha-tony logged 'WebSocket /ws?device_id=...&api_key=
+  ada-<secret> [accepted]' — every issued member key used over WS landed
+  in plaintext service logs on idc03. Fixed both directions: clients
+  stopped putting the key in the URL, and uvicorn's own log records are
+  scrubbed so even legacy ?api_key= callers can't leak.
+
+planning:
+  goal: |
+    No credential material in uvicorn.access / uvicorn.error output,
+    for the WS handshake AND the HTTP surface (invite/redeem bearer
+    paths, ?api_key= on plain GETs like the /redeem -> /?api_key=
+    landing redirect and cast URLs).
+  decisions: |
+    - backend/log_redact.py (new): logging.Filter on uvicorn.access
+      (rewrites args[2], the path?query) and uvicorn.error (rewrites
+      args[1] only on the '%s - "WebSocket %s" ...' handshake records —
+      other error records untouched). Secret path segments
+      (/i/<tok>, /redeem/<tok>, /api/invite/<tok>, /api/chaba/ha-bridge/
+      <tok>) and secret query params (api_key, token, key, secret,
+      session, access_token, ...) are replaced with <redacted>; benign
+      params (device_id, channel, chat_id, mode) stay for debugging.
+      Path match is segment-anchored, not ^-anchored, because the app
+      sits behind a reverse-proxy mount prefix (/apps/ha/ada-tony/...).
+      install() runs at pwa_server/backend.main import — covers every
+      service regardless of launch flags.
+    - backend/auth.py: websocket_caller/websocket_authorized now read
+      the key from x-api-key header, then an ada-key.* Sec-WebSocket-
+      Protocol token, then the legacy ?api_key= query — first
+      credential that resolves wins (a stale header can't block a
+      valid query key). x-device-id header now satisfies device binding
+      like ?device_id= did. websocket_subprotocol() returns the offered
+      ada-key.* protocol for accept() to echo.
+    - pwa_server.py /ws: accept(subprotocol=auth.websocket_subprotocol
+      (ws)) — browsers require the server to pick an offered protocol,
+      so the key rides the handshake header, never the URL.
+    - Browser clients (pwa/app.js, cards/ada-chat-card.js,
+      cards/ada-webchat-card.js, guest/guest.js): offer
+      protocols=["ada-key.<key>"] when the key is HTTP-token-safe;
+      keys with exotic chars keep the ?api_key= fallback (still
+      accepted; log_redact scrubs it). All already minted session
+      cookies via /api/auth/session — subprotocol is belt, cookie is
+      suspenders.
+    - Python clients (line_relay, tg_relay, scenario-live, bench/
+      ws-load): api_key moved to the x-api-key handshake header via
+      websockets.connect additional_headers — with an
+      inspect.signature shim for the extra_headers ->
+      additional_headers rename (websockets>=15).
+    - Audit result: no other app-level logging of URLs/keys found;
+      the remaining ?api_key= producers are intentional compat
+      surfaces (cast-to-screen URLs, /redeem landing) covered by the
+      access-log redaction.
+
+verification:
+  - tests/test_log_redact.py — sanitizer + both filter shapes +
+    install idempotence (12 tests).
+  - tests/test_auth.py — ws auth via header / subprotocol / query
+    fallback order / x-device-id binding (5 new tests).
+  - Live probe: real uvicorn+websockets — subprotocol, header, query
+    auth all resolve caller=tony; bad key rejected; negotiated
+    subprotocol echoed; uvicorn.error line shows api_key=<redacted>.
+  - pytest tests/ -x -q — full suite (see dispatch outcome for count).
+
+deploy_notes: |
+  - Merge to main + deploy-ada.sh on idc03 as usual; the relays
+    (ada-line-relay, ada-tg-relay*) pick up the header client on the
+    same restart.
+  - journal history still contains the leaked devin-spike-20261222
+    key — rotate it after deploy (revoke + re-issue via the keys API).
+  - Old clients/cached PWAs keep working via ?api_key= — now scrubbed
+    from logs by log_redact.

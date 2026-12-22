@@ -40,6 +40,18 @@ function getApiKey() {
   return localStorage.getItem(KEY_KEY) || "";
 }
 
+// WS key transport: offer the key as an ada-key.* subprotocol so it
+// never appears in the URL — uvicorn logs the handshake path?query
+// verbatim. Keys outside the HTTP-token set keep the legacy ?api_key=
+// query form (still accepted; the server scrubs it from its logs).
+const WS_KEY_TOKEN_RE = /^[A-Za-z0-9!#$%&'*+\-.^_`|~]+$/;
+function wsKeyAuth(key) {
+  if (key && WS_KEY_TOKEN_RE.test(key)) {
+    return { protocols: [`ada-key.${key}`], query: "" };
+  }
+  return { protocols: [], query: key ? `&api_key=${encodeURIComponent(key)}` : "" };
+}
+
 function setStatus(t) { statusEl.textContent = t; }
 
 function addMsg(who, text, cls) {
@@ -169,11 +181,11 @@ async function connect() {
   setStatus("Connecting…");
   await ensureSession();
   const scheme = location.protocol === "https:" ? "wss" : "ws";
-  const key = getApiKey();
+  const keyAuth = wsKeyAuth(getApiKey());
   const url = `${scheme}://${location.host}${basePath()}/ws`
     + `?name=${encodeURIComponent(guestName)}`
-    + (key ? `&api_key=${encodeURIComponent(key)}` : "");
-  socket = new WebSocket(url);
+    + keyAuth.query;
+  socket = new WebSocket(url, keyAuth.protocols);
   socket.binaryType = "arraybuffer";
   socket.onmessage = (m) => {
     if (typeof m.data === "string") {

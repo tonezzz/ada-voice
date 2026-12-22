@@ -38,7 +38,9 @@ LINE_NAME_BACKENDS="ada:ws://127.0.0.1:8002,kaewta:ws://127.0.0.1:8007,chaba:"
 
 - `name:ws-base` — same convention as `ADA_WS_URL` (include the `/ws`
   path, e.g. `ws://127.0.0.1:8002/ws`); the relay connects with
-  `?api_key=...&channel=line` appended.
+  `?channel=line` appended and the caller's key in the `x-api-key`
+  handshake header (the `?api_key=` query form still works but is
+  legacy — it lands in request logs).
 - An entry with an **empty URL** (`chaba:`) is a known-but-offline
   persona: mentioning it answers `[chaba->you] chaba isn't home yet`
   instead of silently ignoring the name.

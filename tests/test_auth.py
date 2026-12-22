@@ -13,10 +13,12 @@ def _request(headers=None, query=None, cookies=None):
     return req
 
 
-def _ws(query=None, cookies=None):
+def _ws(query=None, cookies=None, headers=None, subprotocols=None):
     ws = MagicMock()
     ws.query_params = query or {}
     ws.cookies = cookies or {}
+    ws.headers = headers or {}
+    ws.scope = {"subprotocols": subprotocols or []}
     return ws
 
 
@@ -80,6 +82,60 @@ class AuthTests(unittest.TestCase):
             self.assertTrue(auth.websocket_authorized(_ws(query={"api_key": "tony-key"})))
             self.assertFalse(auth.websocket_authorized(_ws(query={"api_key": "bad"})))
             self.assertFalse(auth.websocket_authorized(_ws()))
+
+    def test_websocket_authorized_by_header_key(self):
+        with patch.dict(os.environ, KEYS_ENV, clear=True):
+            ws = _ws(headers={"x-api-key": "tony-key"})
+            self.assertTrue(auth.websocket_authorized(ws))
+            self.assertEqual(auth.websocket_caller(ws), "tony")
+            self.assertFalse(
+                auth.websocket_authorized(_ws(headers={"x-api-key": "bad"})))
+
+    def test_websocket_authorized_by_subprotocol(self):
+        with patch.dict(os.environ, KEYS_ENV, clear=True):
+            ws = _ws(subprotocols=["ada-key.tony-key"])
+            self.assertTrue(auth.websocket_authorized(ws))
+            self.assertEqual(auth.websocket_caller(ws), "tony")
+            # accept() echoes the offered ada-key.* protocol back.
+            self.assertEqual(auth.websocket_subprotocol(ws),
+                             "ada-key.tony-key")
+            ws = _ws(subprotocols=["chat", "ada-key.michael-key"])
+            self.assertEqual(auth.websocket_caller(ws), "michael")
+            self.assertIsNone(
+                auth.websocket_subprotocol(_ws(subprotocols=["chat"])))
+            self.assertFalse(auth.websocket_authorized(
+                _ws(subprotocols=["ada-key.bad"])))
+
+    def test_websocket_credential_fallback_order(self):
+        """First credential that resolves to a live key wins; a stale
+        header doesn't block a valid query key (mixed old/new clients)."""
+        with patch.dict(os.environ, KEYS_ENV, clear=True):
+            ws = _ws(headers={"x-api-key": "bad"},
+                     query={"api_key": "tony-key"})
+            self.assertEqual(auth.websocket_caller(ws), "tony")
+            ws = _ws(headers={"x-api-key": "michael-key"},
+                     query={"api_key": "tony-key"})
+            self.assertEqual(auth.websocket_caller(ws), "michael")
+
+    def test_websocket_device_id_via_header(self):
+        import json
+        import tempfile
+        with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as f:
+            json.dump({"user-kk": {"key": "kk-key", "device": "dev-1"}}, f)
+            path = f.name
+        try:
+            with patch.dict(os.environ, {"ADA_KEYS_FILE": path}, clear=True):
+                # Bound key: x-device-id header satisfies the binding just
+                # like the legacy ?device_id= query param.
+                self.assertTrue(auth.websocket_authorized(_ws(
+                    headers={"x-api-key": "kk-key", "x-device-id": "dev-1"})))
+                self.assertFalse(auth.websocket_authorized(_ws(
+                    headers={"x-api-key": "kk-key", "x-device-id": "dev-2"})))
+                self.assertTrue(auth.websocket_authorized(_ws(
+                    headers={"x-api-key": "kk-key"},
+                    query={"device_id": "dev-1"})))
+        finally:
+            os.unlink(path)
 
     def test_key_apps_roundtrip(self):
         import json
