@@ -1417,15 +1417,15 @@ class TriageTest(unittest.IsolatedAsyncioTestCase):
         client = self._client()
         with patch.object(board.httpx, "AsyncClient", return_value=client):
             out = await board.run(_runner(), action="triage_choice",
-                                  choice="queue:b1")
+                                  choice="queue:b2")
         self.assertTrue(out["ok"], out)
         posts = client.posts("/action")
         self.assertEqual(len(posts), 1)
-        self.assertEqual(posts[0]["json"], {"id": "b1", "do": "queue"})
+        self.assertEqual(posts[0]["json"], {"id": "b2", "do": "queue"})
         comments = client.posts("/comment")
         self.assertTrue(any("queued for processing" in c["json"]["text"]
                             for c in comments))
-        self.assertEqual(out["next"]["card"]["id"], "b2")
+        self.assertEqual(out["next"]["card"]["id"], "b1")
 
     async def test_triage_choice_queue_gated_card_needs_confirm(self):
         cards = [dict(c) for c in self.CARDS]
