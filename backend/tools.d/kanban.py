@@ -59,10 +59,10 @@ _HTTP_TIMEOUT = 75.0
 DECLARATION = {
     "name": "kanban",
     "description": (
-        "Kanban board — action='next'|'next_choice'|'list'|'read'|"
-        "'comment'|'move'|'queue'|'ask'|'file'|'draft'|'respond'. "
-        "draft shapes a dictated request into a card spec (no write); "
-        "file lands it. Moves need triage authority or Tony's confirm."
+        "Kanban board — action='next'|'triage'|'list'|'read'|"
+        "'comment'|'move'|'queue'|'ask'|'file'|'draft'|'respond' "
+        "(+ *_choice resolvers). draft shapes a request into a card "
+        "spec; file lands it; moves need authority or Tony's confirm."
     ),
     "parameters": {
         "type": "object",
@@ -77,16 +77,21 @@ DECLARATION = {
                                "Tony's yes), 'ask', 'file' "
                                "('create' accepted), 'draft' (dictated "
                                "request -> validated card spec, no "
-                               "write), 'respond'.",
+                               "write), 'respond', 'triage' (voice "
+                               "backlog walk — one card + triage_menu "
+                               "at a time), 'triage_choice' (resolve a "
+                               "triage_menu pick).",
             },
             "choice": {
                 "type": "string",
-                "description": "action=next_choice only: the option id "
-                               "from the last next_menu, e.g. "
-                               "'plan:ADA-1010', 'review:X', "
-                               "'continue:Y', or 'stop'. Re-validated "
-                               "against fresh board state — a stale "
-                               "option is refused with a fresh menu.",
+                "description": "action=next_choice/triage_choice: the "
+                               "option id from the last next_menu or "
+                               "triage_menu, e.g. 'plan:ADA-1010', "
+                               "'continue:Y', 'queue:X', 'skip:X', "
+                               "'ask:X', 'read:X', or 'stop'. "
+                               "Re-validated against fresh board "
+                               "state — a stale option is refused "
+                               "with a fresh menu.",
             },
             "id": {
                 "type": "string",
@@ -255,7 +260,7 @@ _COMMS_KEEP = 10         # full-card read keeps the last N comms lines
 _COMM_TEXT_MAX = 240
 _DEFAULT_COLUMNS = ("lab", "backlog", "doing", "review", "done")
 _PRODSEC_TAG = re.compile(r"(?i)prod|security|infra|deploy")
-_SECONDARY_OK = {"list", "read", "draft"}  # design §6: Tony-tier writes
+_SECONDARY_OK = {"list", "read", "draft", "triage"}  # design §6: Tony-tier writes
 
 
 def _clip_keep_urls(text: Any, max_len: int) -> str:
@@ -677,6 +682,198 @@ async def _next_choice(ctx: Any, args: dict[str, Any]) -> dict[str, Any]:
         out["warning"] = (f"menu pointed at {cid} but the card is no "
                           "longer readable — re-run action='next'")
     return out
+
+
+# ---------------------------------------------------------------- triage
+# Voice triage loop (card ada-voice-card-triage-session, KNB-3163):
+# "Ada, triage my board" walks backlog cards one at a time so Tony can
+# process the board hands-free. Stateless like next/next_choice — menu
+# ids are deterministic and revalidated against a fresh board read, so
+# a stale pick is refused instead of acting on an old snapshot.
+# 'skip' persists as an ada comms marker ('triage: skip ...') — the
+# card drops out of the queue until any newer comm resurfaces it.
+# 'queue' runs the real _queue path so the confirm gate and audit comm
+# are identical to action='queue'. Triage scope is backlog decisions
+# only; doing/review work stays on the 'next' menu.
+
+_TRIAGE_SKIP_PREFIX = "triage: skip"
+_TRIAGE_BUSY_STATUSES = {"queued", "running", "claimed"}
+
+
+def _triage_candidates(cards: list[Any]) -> list[dict[str, Any]]:
+    """Backlog cards awaiting a triage decision: no open requests, no
+    dispatch already armed, and not skipped (last comm isn't an ada
+    'triage: skip' marker — a newer comm from anyone resurfaces it).
+    High priority first, then most recently updated."""
+    out: list[dict[str, Any]] = []
+    for c in cards:
+        if not isinstance(c, dict):
+            continue
+        if str(c.get("column") or "backlog") != "backlog":
+            continue
+        reqs = c.get("requests") or []
+        if any((r.get("status") if isinstance(r, dict) else None)
+               != "answered" for r in reqs):
+            continue
+        status = str((c.get("action") or {}).get("status") or "")
+        if status in _TRIAGE_BUSY_STATUSES:
+            continue
+        comms = [m for m in (c.get("comms") or [])
+                 if isinstance(m, dict)]
+        if comms:
+            last = comms[-1]
+            if str(last.get("from") or "") == "ada" and str(
+                    last.get("text") or "").startswith(
+                    _TRIAGE_SKIP_PREFIX):
+                continue
+        out.append(c)
+    out.sort(key=lambda c: (str(c.get("priority") or "") == "high",
+                            str(c.get("updated") or "")),
+             reverse=True)
+    return out
+
+
+def _triage_card_row(card: dict[str, Any]) -> dict[str, Any]:
+    """Voice-sized card summary: compact fields + the bits a triage
+    decision needs (note/brief/tags, dispatchable + gated hints)."""
+    row = _compact_card(card)
+    for k in ("note", "brief"):
+        if card.get(k):
+            row[k] = str(card[k])[:240]
+    if card.get("tags"):
+        row["tags"] = [str(t) for t in card["tags"]][:6]
+    act = card.get("action") or {}
+    row["dispatchable"] = bool(
+        str(act.get("type") or "") or card.get("spec")
+        or card.get("verify"))
+    gates = _card_gates(card)
+    if gates:
+        row["gated"] = ", ".join(gates)
+    return row
+
+
+def _triage_menu(cid: str) -> list[dict[str, Any]]:
+    return [
+        {"id": f"queue:{cid}", "label": "Queue it for dispatch",
+         "operation": "queue"},
+        {"id": f"skip:{cid}", "label": "Skip for now",
+         "operation": "skip"},
+        {"id": f"ask:{cid}", "label": "Ask Tony about it",
+         "operation": "ask"},
+        {"id": f"read:{cid}", "label": "Read the full card",
+         "operation": "read"},
+        {"id": "stop", "label": "Stop triage", "operation": "stop"},
+    ]
+
+
+async def _triage(ctx: Any, exclude: Any = ()) -> dict[str, Any]:
+    """action=triage — pick the next backlog card awaiting a decision
+    and return it with a triage_menu. Read-only; secondary-safe."""
+    async with httpx.AsyncClient(timeout=_HTTP_TIMEOUT) as client:
+        data, err = await _request(client, "GET", "/cards", ctx=ctx)
+    if err:
+        return {"ok": False, "operation": "triage", "error": err}
+    skip_ids = {str(x) for x in exclude}
+    pool = [c for c in _triage_candidates(
+        _cards_only((data or {}).get("cards")))
+        if str(c.get("id")) not in skip_ids]
+    if not pool:
+        return {"ok": True, "operation": "triage", "done": True,
+                "message": "no backlog cards left to triage",
+                "triage_menu": [{"id": "stop", "label": "Stop",
+                                 "operation": "stop"}]}
+    card = pool[0]
+    cid = str(card.get("id"))
+    return {
+        "ok": True, "operation": "triage",
+        "remaining": len(pool),
+        "card": _triage_card_row(card),
+        "triage_menu": _triage_menu(cid),
+        "question_id": "triage-" + secrets.token_urlsafe(9),
+        "expires_at": time.time() + 900,
+        "next_safe_action": (
+            "summarize the card aloud (title, priority, what it asks) "
+            "and offer the triage_menu options; resolve Tony's pick "
+            "with action='triage_choice' choice=<option id>. 'queue' "
+            "on a gated card needs his explicit yes — the confirm "
+            "gate handles it."),
+    }
+
+
+async def _triage_choice(runner: Any, ctx: Any, args: dict[str, Any],
+                         confirmed: Any,
+                         confirm_token: Any) -> dict[str, Any]:
+    """action=triage_choice choice=<triage_menu id> — resolve a pick
+    against FRESH board state. skip/queue mutate through the same doors
+    as their dedicated actions; read/ask return guidance for the
+    dedicated action; stop ends the session."""
+    choice = str(args.get("choice") or args.get("option") or ""
+                 ).strip()
+    if not choice:
+        return {"ok": False, "operation": "triage_choice",
+                "error": "choice is required — pass a triage_menu "
+                         "option id (queue:<id>, skip:<id>, ask:<id>, "
+                         "read:<id>, or stop)"}
+    async with httpx.AsyncClient(timeout=_HTTP_TIMEOUT) as client:
+        data, err = await _request(client, "GET", "/cards", ctx=ctx)
+        if err:
+            return {"ok": False, "operation": "triage_choice",
+                    "error": err}
+        cards = _cards_only((data or {}).get("cards"))
+        candidates = {str(c.get("id")): c
+                      for c in _triage_candidates(cards)}
+        if choice == "stop":
+            return {"ok": True, "operation": "triage_choice",
+                    "choice": choice, "stopped": True,
+                    "next_safe_action": "triage session over — take "
+                                        "no board action unless Tony "
+                                        "asks"}
+        op, _, cid = choice.partition(":")
+        card = candidates.get(cid)
+        if op not in ("queue", "skip", "ask", "read") or card is None:
+            fresh = await _triage(ctx)
+            return {"ok": False, "operation": "triage_choice",
+                    "stale": True, "choice": choice,
+                    "error": "that option is no longer on the fresh "
+                             "triage menu — the board changed; "
+                             "present the new card + triage_menu",
+                    "next": fresh}
+        if op == "read":
+            return {"ok": True, "operation": "triage_choice",
+                    "choice": choice, "card": _full_card(card),
+                    "next_safe_action": "summarize the card, then "
+                                        "resolve the next "
+                                        "triage_menu pick with "
+                                        "action='triage_choice'"}
+        if op == "ask":
+            return {"ok": True, "operation": "triage_choice",
+                    "choice": choice, "card": _triage_card_row(card),
+                    "next_safe_action": ("call action='ask' with "
+                                         f"id={cid} and the question "
+                                         "for Tony; then return to "
+                                         "triage with action='triage'")}
+        if op == "skip":
+            posted, cerr = await _comment(
+                client, cid,
+                f"{_TRIAGE_SKIP_PREFIX} — passed over in voice "
+                "triage", ctx=ctx)
+            if not posted:
+                return {"ok": False, "operation": "triage_choice",
+                        "error": f"could not mark {cid} skipped: "
+                                 f"{cerr}"}
+            return {"ok": True, "operation": "triage_choice",
+                    "choice": choice, "skipped": cid,
+                    "next": await _triage(ctx, exclude={cid})}
+        # queue — the real _queue path: same confirm gate, same audit
+        # comm, same soft-refusal handling as action='queue'.
+        res = await _queue(runner, {"id": cid}, confirmed,
+                           confirm_token)
+        out: dict[str, Any] = {"ok": bool(res.get("ok")),
+                               "operation": "triage_choice",
+                               "choice": choice, "queue": res}
+        if res.get("ok"):
+            out["next"] = await _triage(ctx, exclude={cid})
+        return out
 
 
 async def _read(ctx: Any, args: dict[str, Any]) -> dict[str, Any]:
@@ -1335,6 +1532,11 @@ async def run(runner: Any, confirmed: Any = None,
         return await _next(ctx)
     if action == "next_choice":
         return await _next_choice(ctx, args)
+    if action == "triage":
+        return await _triage(ctx)
+    if action == "triage_choice":
+        return await _triage_choice(runner, ctx, args,
+                                    confirmed, confirm_token)
     if action == "list":
         return await _list(ctx, args)
     if action == "read":
@@ -1355,5 +1557,6 @@ async def run(runner: Any, confirmed: Any = None,
         return await _respond(runner, args)
     return {"ok": False,
             "error": f"unknown action {action!r} — use next, "
-                     "next_choice, list, read, comment, move, queue, "
-                     "ask, file, draft, or respond"}
+                     "next_choice, triage, triage_choice, list, read, "
+                     "comment, move, queue, ask, file, draft, or "
+                     "respond"}

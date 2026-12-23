@@ -1323,3 +1323,195 @@ class ClipKeepUrlsTest(unittest.TestCase):
                                       + "tail" * 40)}]}
         row = board._full_card(card)
         self.assertIn("https://host.example/apps/x", row["requests"][0]["ask"])
+class TriageTest(unittest.IsolatedAsyncioTestCase):
+    """action=triage / triage_choice — the hands-free backlog walk
+    (card ada-voice-card-triage-session). Stateless like next_choice:
+    picks revalidate against fresh board state; skip persists as an
+    ada 'triage: skip' comms marker; queue runs the real _queue path."""
+
+    CARDS = [
+        {"id": "b1", "title": "Dispatchable card", "column": "backlog",
+         "priority": "high", "updated": "2026-12-20 10:00",
+         "note": "fix the thing",
+         "action": {"type": "dispatch", "status": "idle"}},
+        {"id": "b2", "title": "Plain backlog card", "column": "backlog",
+         "updated": "2026-12-21 09:00"},
+        {"id": "blocked", "title": "Has open request",
+         "column": "backlog",
+         "requests": [{"id": "r1", "status": "open"}]},
+        {"id": "armed", "title": "Already queued",
+         "column": "backlog",
+         "action": {"type": "dispatch", "status": "queued"}},
+        {"id": "skipped", "title": "Ada skipped it", "column": "backlog",
+         "comms": [{"from": "ada", "text": "triage: skip — passed over"}]},
+        {"id": "doing1", "title": "In progress", "column": "doing"},
+    ]
+
+    def _client(self, cards=None, action_msg="queued - kanban-dispatch will claim it"):
+        routes = {
+            "/cards": FakeResp(200, _board(list(self.CARDS if cards is None else cards))),
+            "/action": FakeResp(200, {"ok": True, "message": action_msg}),
+            "/comment": FakeResp(200, {"ok": True, "message": "comment added"}),
+        }
+        return FakeClient(routes)
+
+    async def test_triage_picks_first_candidate_with_menu(self):
+        client = self._client()
+        with patch.object(board.httpx, "AsyncClient", return_value=client):
+            out = await board.run(_runner(), action="triage")
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["operation"], "triage")
+        self.assertEqual(out["card"]["id"], "b1")
+        self.assertTrue(out["card"]["dispatchable"])
+        self.assertEqual(out["remaining"], 2)  # b1 + b2 only
+        ids = [o["id"] for o in out["triage_menu"]]
+        self.assertIn("queue:b1", ids)
+        self.assertIn("skip:b1", ids)
+        self.assertIn("stop", ids)
+        self.assertTrue(out["question_id"].startswith("triage-"))
+        self.assertEqual(client.posts("/comment"), [])
+        self.assertEqual(client.posts("/action"), [])
+
+    async def test_triage_done_when_nothing_left(self):
+        cards = [c for c in self.CARDS if c["column"] != "backlog"]
+        client = self._client(cards)
+        with patch.object(board.httpx, "AsyncClient", return_value=client):
+            out = await board.run(_runner(), action="triage")
+        self.assertTrue(out["ok"])
+        self.assertTrue(out["done"])
+        self.assertNotIn("card", out)
+
+    async def test_triage_board_failure_is_honest(self):
+        client = FakeClient(fail=httpx.ConnectError("refused"))
+        with patch.object(board.httpx, "AsyncClient", return_value=client):
+            out = await board.run(_runner(), action="triage")
+        self.assertFalse(out["ok"])
+        self.assertEqual(out["operation"], "triage")
+
+    async def test_triage_choice_skip_marks_and_advances(self):
+        client = self._client()
+        with patch.object(board.httpx, "AsyncClient", return_value=client):
+            out = await board.run(_runner(), action="triage_choice",
+                                  choice="skip:b1")
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["skipped"], "b1")
+        comments = client.posts("/comment")
+        self.assertEqual(len(comments), 1)
+        self.assertEqual(comments[0]["json"]["id"], "b1")
+        self.assertIn("triage: skip", comments[0]["json"]["text"])
+        # next card is served in the same result (fake board still
+        # shows b1, but the exclude set advances past it)
+        self.assertEqual(out["next"]["card"]["id"], "b2")
+
+    async def test_triage_choice_skip_last_card_reports_done(self):
+        cards = [c for c in self.CARDS
+                 if c["id"] not in ("b1", "blocked", "armed", "skipped")]
+        client = self._client(cards)
+        with patch.object(board.httpx, "AsyncClient", return_value=client):
+            out = await board.run(_runner(), action="triage_choice",
+                                  choice="skip:b2")
+        self.assertTrue(out["ok"], out)
+        self.assertTrue(out["next"]["done"])
+
+    async def test_triage_choice_queue_runs_real_queue_path(self):
+        client = self._client()
+        with patch.object(board.httpx, "AsyncClient", return_value=client):
+            out = await board.run(_runner(), action="triage_choice",
+                                  choice="queue:b1")
+        self.assertTrue(out["ok"], out)
+        posts = client.posts("/action")
+        self.assertEqual(len(posts), 1)
+        self.assertEqual(posts[0]["json"], {"id": "b1", "do": "queue"})
+        comments = client.posts("/comment")
+        self.assertTrue(any("queued for processing" in c["json"]["text"]
+                            for c in comments))
+        self.assertEqual(out["next"]["card"]["id"], "b2")
+
+    async def test_triage_choice_queue_gated_card_needs_confirm(self):
+        cards = [dict(c) for c in self.CARDS]
+        cards[0]["priority"] = "high"
+        cards[0]["tags"] = ["prod-migration"]
+        client = self._client(cards)
+        with patch.object(board.httpx, "AsyncClient", return_value=client):
+            out = await board.run(_runner(), action="triage_choice",
+                                  choice="queue:b1")
+        # b1 has prod tag -> gated -> confirm required, no writes
+        self.assertFalse(out["ok"])
+        self.assertTrue(out.get("needs_confirm") or out.get("queue", {}).get("needs_confirm"))
+        self.assertEqual(client.posts("/action"), [])
+
+    async def test_triage_choice_queue_confirmed_executes(self):
+        cards = [dict(c) for c in self.CARDS]
+        cards[0]["tags"] = ["prod-migration"]
+        client = self._client(cards)
+        with patch.object(board.httpx, "AsyncClient", return_value=client):
+            out = await board.run(_runner(), action="triage_choice",
+                                  choice="queue:b1", confirmed=True)
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(len(client.posts("/action")), 1)
+
+    async def test_triage_choice_stale_pick_refused_with_fresh(self):
+        client = self._client()
+        with patch.object(board.httpx, "AsyncClient", return_value=client):
+            out = await board.run(_runner(), action="triage_choice",
+                                  choice="skip:no-such-card")
+        self.assertFalse(out["ok"])
+        self.assertTrue(out["stale"])
+        self.assertEqual(out["next"]["card"]["id"], "b1")
+        self.assertEqual(client.posts("/comment"), [])
+
+    async def test_triage_choice_skip_on_non_candidate_is_stale(self):
+        # b2 was skipped earlier — its last comm is the ada marker.
+        cards = [dict(c) for c in self.CARDS]
+        cards[1]["comms"] = [{"from": "ada",
+                              "text": "triage: skip — earlier"}]
+        client = self._client(cards)
+        with patch.object(board.httpx, "AsyncClient", return_value=client):
+            out = await board.run(_runner(), action="triage_choice",
+                                  choice="skip:b2")
+        self.assertFalse(out["ok"])
+        self.assertTrue(out["stale"])
+        self.assertEqual(client.posts("/comment"), [])
+
+    async def test_triage_choice_read_returns_full_card(self):
+        client = self._client()
+        with patch.object(board.httpx, "AsyncClient", return_value=client):
+            out = await board.run(_runner(), action="triage_choice",
+                                  choice="read:b2")
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["card"]["id"], "b2")
+        self.assertEqual(client.posts("/comment"), [])
+
+    async def test_triage_choice_ask_returns_guidance(self):
+        client = self._client()
+        with patch.object(board.httpx, "AsyncClient", return_value=client):
+            out = await board.run(_runner(), action="triage_choice",
+                                  choice="ask:b2")
+        self.assertTrue(out["ok"], out)
+        self.assertIn("action='ask'", out["next_safe_action"])
+        self.assertEqual(client.posts("/request"), [])
+
+    async def test_triage_choice_stop(self):
+        client = self._client()
+        with patch.object(board.httpx, "AsyncClient", return_value=client):
+            out = await board.run(_runner(), action="triage_choice",
+                                  choice="stop")
+        self.assertTrue(out["ok"])
+        self.assertTrue(out["stopped"])
+
+    async def test_triage_choice_missing_choice_errors(self):
+        client = self._client()
+        with patch.object(board.httpx, "AsyncClient", return_value=client):
+            out = await board.run(_runner(), action="triage_choice")
+        self.assertFalse(out["ok"])
+        self.assertIn("choice", out["error"])
+
+    async def test_triage_is_secondary_read_ok_but_choice_is_not(self):
+        client = self._client()
+        with patch.object(board.httpx, "AsyncClient", return_value=client):
+            out = await board.run(_runner(secondary=True), action="triage")
+            self.assertTrue(out["ok"], out)
+            out2 = await board.run(_runner(secondary=True),
+                                   action="triage_choice", choice="stop")
+        self.assertFalse(out2["ok"])
+        self.assertIn("owner", out2["error"])

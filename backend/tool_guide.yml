@@ -577,7 +577,14 @@ kanban: >-
   'next_choice' (choice=<option id>) resolves a pick against FRESH board
   state: returns the full card + next_safe_action (read-only plan /
   review / status step); stale picks come back ok=false + a fresh
-  next_menu — re-present it. 'list' compact board state
+  next_menu — re-present it. 'triage' (user says 'triage my board' or
+  'process my cards') starts the hands-free backlog walk: returns ONE
+  card summary + a triage_menu (queue:/skip:/ask:/read:/stop) —
+  present it and wait. 'triage_choice' (choice=<option id>) resolves
+  the pick against fresh state: skip marks the card 'triage: skip' in
+  comms and serves the next card; queue runs the real confirm-gated
+  queue path; ask/read return guidance for those actions; stop ends
+  the session. 'list' compact board state
   (column=, limit= filters) for finding card ids and open requests;
   'read' one card full detail (id=) or the report-linked card
   (report=<slug>). 'comment' posts text= on id= (prefix '[opinion]' for
