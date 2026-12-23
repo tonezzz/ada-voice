@@ -3712,26 +3712,39 @@ async def control_socket(ws: WebSocket) -> None:
                             {"type": "phone_cmd", "cmd": cmd}))
                     if len(seen) > 500:
                         seen.clear()
-                    # needs-you push: new unanswered board requests
+                    # needs-you push: new unanswered decision items
+                    # (requests + card-level asks — the kinds the phone
+                    # inbox notifies on; waits/stale rows stay polled).
                     attn, _ae, _as = await _board.request(
-                        hc, "GET", "/board/attention?oldest=5")
-                    for card in ((attn or {}).get("pending_requests")
-                                 or []):
-                        for r in (card.get("requests") or []):
-                            if r.get("answer") or \
-                                    r.get("status") == "answered":
-                                continue
-                            ny_key = f"{card.get('id')}|{r.get('id')}"
-                            if ny_key in ny_seen:
-                                continue
-                            ny_seen.add(ny_key)
-                            await ws.send_text(json.dumps({
-                                "type": "needs_you",
-                                "card": card.get("id"),
-                                "card_title": card.get("title"),
-                                "request_id": r.get("id"),
-                                "ask": r.get("ask"),
-                            }))
+                        hc, "GET", "/board/needs-you")
+                    for item in ((attn or {}).get("items") or []):
+                        kind = str(item.get("kind") or "")
+                        if kind not in ("request", "ask"):
+                            continue
+                        card = item.get("card") or {}
+                        if kind == "request":
+                            req = item.get("request") or {}
+                            rid = req.get("id")
+                            ask = req.get("ask")
+                        else:
+                            rid = None
+                            ask = (item.get("ask") or {}).get("question")
+                        if not ask:
+                            continue
+                        ny_key = (f"{card.get('id')}|{kind}|"
+                                  f"{rid or ask}")
+                        if ny_key in ny_seen:
+                            continue
+                        ny_seen.add(ny_key)
+                        await ws.send_text(json.dumps({
+                            "type": "needs_you",
+                            "kind": kind,
+                            "card": card.get("id"),
+                            "card_title": card.get("title"),
+                            "card_ref": card.get("ref"),
+                            "request_id": rid,
+                            "ask": ask,
+                        }))
                     if len(ny_seen) > 500:
                         ny_seen.clear()
                 try:
