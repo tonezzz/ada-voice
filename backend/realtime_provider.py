@@ -3604,6 +3604,7 @@ class GeminiLiveProvider(RealtimeProvider):
         # "stop responding" — the injected turn was absorbed silently).
         self._pending_notifications: list[str] = []
         self._flush_scheduled = False
+        self._flush_task: asyncio.Task | None = None
         self.usage_input_tokens = 0
         self.usage_output_tokens = 0
         self.usage_input_by_modality: dict[str, int] = {}
@@ -4391,6 +4392,11 @@ class GeminiLiveProvider(RealtimeProvider):
         await self._wait_for_idle(timeout=30.0)
         await asyncio.sleep(0.5)
         self.resumption_handle = None
+        if not self._closed:
+            # Journal audits read 'provider stream ended' as a Gemini flap
+            # — mark intentional rotates so they don't get miscounted.
+            logger.info("session=%s context rotate — closing provider",
+                        self.session_id)
         try:
             await self.close()
         except Exception as exc:
@@ -5507,7 +5513,8 @@ class GeminiLiveProvider(RealtimeProvider):
         if not self._flush_scheduled:
             self._flush_scheduled = True
             try:
-                asyncio.get_running_loop().create_task(self._flush_soon())
+                self._flush_task = asyncio.get_running_loop().create_task(
+                    self._flush_soon())
             except RuntimeError:
                 self._flush_scheduled = False
         return "queued"
@@ -5517,9 +5524,11 @@ class GeminiLiveProvider(RealtimeProvider):
         deliver it as context now — no turn boundary is coming. If a turn
         is open, leave it for the boundary drain (or a later flush)."""
         try:
+            if self._closed:
+                return
             for _ in range(15):  # bounded — ~30s max wait for idle
                 await asyncio.sleep(2)
-                if not self._pending_notifications:
+                if self._closed or not self._pending_notifications:
                     return
                 if not self._response_active and not self._turn_open:
                     await self._drain_notifications()
@@ -5541,7 +5550,7 @@ class GeminiLiveProvider(RealtimeProvider):
                 # No loop (unit-test/sync caller) — leave the note queued.
                 self._flush_scheduled = False
                 return
-            loop.create_task(self._flush_soon())
+            self._flush_task = loop.create_task(self._flush_soon())
 
     async def _send_context_note(self, text: str) -> None:
         """Append context WITHOUT triggering a response (turn_complete=False)
@@ -5556,11 +5565,13 @@ class GeminiLiveProvider(RealtimeProvider):
             )
 
     async def _drain_notifications(self) -> None:
-        while self._pending_notifications:
+        while not self._closed and self._pending_notifications:
             framed = self._pending_notifications.pop(0)
             try:
                 await self._send_context_note(framed)
             except Exception as exc:
+                if self._closed:
+                    return
                 logger.warning(
                     "session=%s deferred notify send failed: %s",
                     self.session_id, exc)
@@ -5639,6 +5650,11 @@ class GeminiLiveProvider(RealtimeProvider):
                         "usage", dict(self._last_usage_turn))
                 update = message.session_resumption_update
                 if update and update.resumable and update.new_handle:
+                    if update.new_handle != self.resumption_handle:
+                        logger.info(
+                            "session=%s resumption handle updated "
+                            "resumable=%s",
+                            self.session_id, update.resumable)
                     self.resumption_handle = update.new_handle
                 if message.go_away:
                     self.go_away_time_left = str(message.go_away.time_left or "")
@@ -6830,6 +6846,12 @@ class GeminiLiveProvider(RealtimeProvider):
         if self._closed:
             return
         self._closed = True
+        # Kill any in-flight idle-flush sleeper — it would otherwise wake
+        # up to 30s later and drain against the dead session (the
+        # 'deferred notify send failed' warning spam of 2026-12-22).
+        flush_task = self._flush_task
+        if flush_task is not None:
+            flush_task.cancel()
         # Stash any in-flight user utterance before the session dies — a
         # close mid-input (rotate, stall, drop) otherwise loses the text
         # because turn_complete never fired and add_user never ran. The
