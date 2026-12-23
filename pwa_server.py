@@ -3655,6 +3655,83 @@ static_dir = ROOT / "frontend"
 pwa_dir = ROOT / "pwa"
 # Client-side model artifacts (browser AI lanes — int8 ONNX students,
 # later CAM++/YOLO). Models stay out-of-band like every other model
+# ---------------------------------------------------------------------------
+# /ws-control — lightweight always-on channel for the Chaba App control plane.
+# The voice /ws rents a Gemini Live session per connect; this socket is free,
+# survives voice-off periods, and is the push path for phone-cmd lines and
+# future server-initiated notices. v1 scope: poll the honor-phone board card's
+# comms tail server-side and push new `phone-cmd:` payloads — the native agent
+# no longer needs its own 120s board-api poll while connected.
+# ---------------------------------------------------------------------------
+
+_CONTROL_POLL_S = float(os.environ.get("ADA_CONTROL_POLL_S", "20"))
+_CONTROL_CARD = os.environ.get(
+    "ADA_CONTROL_CARD", "honor-phone-devnest-edge-eval")
+_control_clients: dict[str, WebSocket] = {}
+
+
+@app.websocket("/ws-control")
+async def control_socket(ws: WebSocket) -> None:
+    if not auth.websocket_authorized(ws):
+        await ws.close(code=4401)
+        return
+    await ws.accept(subprotocol=auth.ws_accept_subprotocol(ws.headers))
+    device_id = (ws.query_params.get("device_id") or "").strip()
+    caller = auth.websocket_caller(ws) or "anonymous"
+    owner = device_id or caller
+    logger.info("ws-control connect owner=%s caller=%s", owner, caller)
+    _control_clients[owner] = ws
+    seen: set[str] = set()
+    last_poll = 0.0
+    try:
+        await ws.send_text(json.dumps({"type": "hello", "owner": owner}))
+        import httpx as _httpx
+        from backend import board_client as _board
+        async with _httpx.AsyncClient(timeout=15) as hc:
+            while True:
+                now = time.monotonic()
+                if now - last_poll >= _CONTROL_POLL_S:
+                    last_poll = now
+                    data, _err, _status = await _board.request(
+                        hc, "GET",
+                        f"/card/{_CONTROL_CARD}?comms_tail=40")
+                    comms = (((data or {}).get("card") or {})
+                             .get("comms") or [])
+                    for cm in comms:
+                        text = str(cm.get("text") or "")
+                        if "phone-cmd:" not in text:
+                            continue
+                        key = (f"{cm.get('at')}|{cm.get('from')}|"
+                               f"{hash(text)}")
+                        if key in seen:
+                            continue
+                        seen.add(key)
+                        cmd = text.split("phone-cmd:", 1)[1].strip()
+                        await ws.send_text(json.dumps(
+                            {"type": "phone_cmd", "cmd": cmd}))
+                    if len(seen) > 500:
+                        seen.clear()
+                try:
+                    msg = await asyncio.wait_for(
+                        ws.receive(), _CONTROL_POLL_S)
+                    if msg.get("text"):
+                        with suppress(ValueError, TypeError):
+                            evt = json.loads(msg["text"])
+                            logger.debug(
+                                "ws-control owner=%s event=%s",
+                                owner, evt.get("type"))
+                except asyncio.TimeoutError:
+                    pass
+    except WebSocketDisconnect:
+        pass
+    except Exception as exc:
+        logger.info("ws-control owner=%s ended: %s", owner, exc)
+    finally:
+        if _control_clients.get(owner) is ws:
+            _control_clients.pop(owner, None)
+        logger.info("ws-control closed owner=%s", owner)
+
+
 # in the stack; the dir is rsynced to the host, not committed.
 pwa_models_dir = Path(os.environ.get(
     "ADA_PWA_MODELS",
