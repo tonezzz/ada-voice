@@ -1,0 +1,139 @@
+# SSOT Job: speaker auto-learn quarantine — hybrid option implementation
+# Card: speaker-auto-learn-quarantine-impl (kanban, OPS-3106).
+# Dispatch 20261223-080532. Design pick: Tony answered the board request
+# on speaker-auto-learn-quarantine at 2026-12-23 06:37 — "Hybrid
+# (recommended): foreign-print gate in auto_learn + quarantine flag +
+# contested-session suppression". Design doc lives in the chaba repo:
+# docs/ssot/jobs/ada/2026-12-23-speaker-auto-learn-quarantine-design.yml.
+
+title: speaker auto-learn quarantine — foreign-print gate + quarantine flag + contested-session suppression
+subtitle: closes the polluted-profile flywheel — borderline audio can no
+  longer self-reinforce a bad centroid via auto_learn
+
+planning:
+  goal: |
+    Implement the hybrid option set Tony picked for card
+    speaker-auto-learn-quarantine. Root cause (verified in the design
+    pass): SpeakerIdentifier.auto_learn() checked only the speaker's OWN
+    prints — no foreign-profile scan — while enroll() already refuses
+    foreign-matching audio. Once a centroid is polluted, borderline
+    audio matches it more easily and each accepted print pollutes
+    further (2026-12-22/23: kk profile deleted after TTS bleed +
+    Tony's voice re-learned into it at 0.66).
+  context: |
+    backend/speaker_id.py is the voiceprint store + per-session
+    SpeakerSession. auto_learn fires per confidently-identified chunk
+    (conf >= ADA_SPEAKER_AUTO_LEARN_MIN, default 0.60). Profiles are
+    JSON at ~/.local/share/ada-voice/speaker_profiles.json with
+    per-sample prints (schema v2). speaker_profiles tools.d action
+    mutations gate in-module via _may_mutate (owner/full-access or the
+    profile's own bound person.*; secondary turns never mutate).
+    pwa_server wires identifier.on_shadow -> provider._emit_ops_event;
+    the same pattern carries on_quarantine.
+  scope: |
+    In scope (hybrid legs):
+      - (1) foreign-print gate inside SpeakerIdentifier.auto_learn —
+        max cosine vs every print of every OTHER enrolled profile
+        (media sinks included); refuse when best_other >= own OR
+        best_other >= ADA_SPEAKER_AUTO_LEARN_FOREIGN_MIN (default 0.60)
+      - (2) per-profile meta[quarantined] persisted via _save/_load_
+        enrolled, exposed in enrolled_info; auto_learn early-returns
+        when set; speaker_profiles gains quarantine/release actions
+        behind _may_mutate; auto-set after ADA_SPEAKER_QUARANTINE_
+        REFUSALS (default 3) consecutive refusals + on_quarantine
+        ops-event wire in pwa_server; cleared by release/force-enroll
+      - (3) SpeakerSession contested-event counter — aborted pending
+        speaker switches (switch-pending churn) + name=None chunks
+        scoring >= the session identify threshold — suspending
+        auto_learn at ADA_SPEAKER_SESSION_CONTESTED (default 3)
+      - tests in tests/test_speaker_id.py vector-stub style +
+        speaker_profiles tool tests; tool_guide.yml update
+    Out of scope:
+      - probation prints / margin-gated identify (options a/b from the
+        design card — hybrid supersedes)
+      - retroactive print pruning of already-polluted profiles (kk was
+        already deleted + pending clean re-enroll per the parent card)
+      - deploy — rides the standard gated deploy-ada.sh path post-merge
+  success_criteria:
+    - 'auto_learn refuses a chunk whose best foreign print reaches
+      0.60 or beats own score; streak of 3 auto-quarantines + ops event'
+    - 'quarantined flag persists across _save/_load_enrolled and shows
+      in enrolled_info / GET /api/speakers'
+    - 'speaker_profiles quarantine/release work behind _may_mutate'
+    - 'force re-enroll and release clear the flag + streak'
+    - '3 contested events in a session suspend auto_learn for it'
+    - 'tool-lint clean; pytest green'
+  owner: tony
+
+processing:
+  status: done
+  started_at: "2026-12-23"
+  steps:
+    - id: 1
+      label: "foreign-print gate + refusal streak in auto_learn"
+      status: done
+      notes: "auto_learn early-returns on meta[quarantined] and on
+        media/unknown names (unchanged). After the own>=0.60 floor, a
+        max-over-prints scan of every OTHER enrolled profile refuses
+        when best_other>=own or >=AUTO_LEARN_FOREIGN_MIN (0.60).
+        _note_learn_refusal persists meta.learn_refusals per refusal,
+        auto-sets meta.quarantined at QUARANTINE_REFUSALS (3) and fires
+        on_quarantine once. Success pops learn_refusals."
+    - id: 2
+      label: "quarantine persistence + release paths"
+      status: done
+      notes: "_load/_save_enrolled round-trip quarantined +
+        learn_refusals; enrolled_info exposes quarantined. New
+        set_quarantine(name, quarantined) resolves aliases and is the
+        single mutation point. enroll(force=True) pops both keys —
+        force re-enroll IS the manual recovery path (speaker_profiles
+        re-enroll and owner-confirmed ada_enroll_speaker both land
+        here)."
+    - id: 3
+      label: "speaker_profiles quarantine/release actions"
+      status: done
+      notes: "_set_quarantine behind _may_mutate identical to remove;
+        _MUTATING + DECLARATION + action param + tool_guide updated
+        (descsize kept <=4 lines/300 chars — lint clean)."
+    - id: 4
+      label: "SpeakerSession contested counter"
+      status: done
+      notes: "_note_contested bumps _contested; at SESSION_CONTESTED (3)
+        sets _auto_learn_suspended for the session lifetime. Counted:
+        pending-switch overwrite by a different name, pending switch
+        aborted by stable hit/miss, and name=None with conf >= session
+        threshold. Both auto_learn call sites gated on
+        not _auto_learn_suspended."
+    - id: 5
+      label: "pwa_server on_quarantine ops-event wire"
+      status: done
+      notes: "identifier.on_quarantine -> provider._emit_ops_event(
+        'speaker_quarantine', ...) beside the existing on_shadow wire —
+        same fire-and-forget, 5/session-capped ops feed."
+    - id: 6
+      label: "tests"
+      status: done
+      notes: "test_speaker_id.py: AutoLearnQuarantineTest (8 tests —
+        accept/refuse-floor/refuse-own-clause/streak-quarantine+event/
+        streak-reset/set+release/force-enroll-clear/JSON roundtrip)
+        + SessionContestedAutoLearnTest (3 tests — strong-rejected
+        misses, switch churn, weak misses don't count).
+        test_speaker_profiles_tool.py: QuarantineActionTest (7 tests —
+        owner flow, streak reset, alias resolve, non-owner deny,
+        self-service, secondary ban, unknown profile)."
+
+invoke:
+  commands:
+    - ".venv/bin/python -m pytest tests/test_speaker_id.py tests/test_speaker_profiles_tool.py -q"
+    - ".venv/bin/python -m pytest tests/ -x -q"
+    - ".venv/bin/python scripts/tool-lint.py"
+
+verification:
+  - "2195 passed, 5 skipped — full tests/ suite on a worktree venv
+     (numpy httpx fastapi pydantic google-genai pyyaml pillow av
+     soundfile qrcode faster-whisper uvicorn; torch/speechbrain absent —
+     speaker_id degrades gracefully, no test needs the model)"
+  - "tool-lint: clean (68 pre-existing warnings)"
+  - "45 + 38 speaker-focused tests pass incl. 18 new"
+  - "deploy: pending merge — deploy-ada.sh ff-merges origin/main on
+     idc03; post-merge run ~/.local/bin/deploy-ada.sh there"

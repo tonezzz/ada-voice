@@ -424,6 +424,227 @@ class CaptureBridgeTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("capture bridge may be dead", str(ctx.exception))
 
 
+class AutoLearnQuarantineTest(unittest.TestCase):
+    """Foreign-print gate + quarantine flag (card
+    speaker-auto-learn-quarantine, hybrid option): auto_learn refuses a
+    chunk whose best cosine against ANY print of ANY OTHER enrolled
+    profile reaches AUTO_LEARN_FOREIGN_MIN or beats the speaker's own
+    best print; QUARANTINE_REFUSALS consecutive refusals auto-set
+    meta[quarantined] and fire on_quarantine."""
+
+    def setUp(self):
+        self.ident = speaker_id.SpeakerIdentifier()
+        self.ident._enrolled = {}
+        self.ident._prints = {}
+        self.ident._metadata = {}
+        self._save = patch.object(self.ident, "_save_enrolled")
+        self._save.start()
+        self.addCleanup(self._save.stop)
+        self.events = []
+        self.ident.on_quarantine = self.events.append
+
+    def _setup_profiles(self):
+        tony, kk = _vec(70), _vec(71)
+        self.ident._enrolled = {"Tony": tony, "KK": kk}
+        self.ident._prints = {"Tony": [tony], "KK": [kk]}
+        self.ident._metadata = {"Tony": {"samples": 1},
+                                "KK": {"samples": 1}}
+
+    def _learn(self, emb):
+        with patch.object(self.ident, "_compute_embedding",
+                          return_value=emb):
+            return self.ident.auto_learn("Tony", b"\x00" * 1000)
+
+    def test_accepts_clean_own_voice(self):
+        self._setup_profiles()
+        emb = _vec(70) + 0.05 * _vec(72)
+        emb /= np.linalg.norm(emb)
+        self.assertTrue(self._learn(emb))
+        self.assertEqual(len(self.ident._prints["Tony"]), 2)
+        self.assertNotIn("learn_refusals", self.ident._metadata["Tony"])
+
+    def test_refuses_foreign_print_at_floor(self):
+        # own~0.76 clears the 0.60 learn floor, but KK's print sits at
+        # ~0.66 — over AUTO_LEARN_FOREIGN_MIN — so the chunk is foreign
+        # evidence, not Tony's voice.
+        self._setup_profiles()
+        t, k = _vec(70), _vec(71)
+        emb = 0.75 * t + 0.65 * k
+        emb /= np.linalg.norm(emb)
+        before = len(self.ident._prints["Tony"])
+        self.assertFalse(self._learn(emb))
+        self.assertEqual(len(self.ident._prints["Tony"]), before)
+        self.assertEqual(
+            self.ident._metadata["Tony"]["learn_refusals"], 1)
+
+    def test_refuses_when_other_beats_own(self):
+        # With the foreign floor tuned high, best_other>=own is still a
+        # refusal — the chunk is nearer a foreign print than the
+        # speaker's own. Orthogonal prints keep the cosines exact.
+        q, _ = np.linalg.qr(
+            np.random.default_rng(50).standard_normal((192, 2)))
+        t = q[:, 0].astype(np.float32)
+        k = q[:, 1].astype(np.float32)
+        self.ident._enrolled = {"Tony": t, "KK": k}
+        self.ident._prints = {"Tony": [t], "KK": [k]}
+        self.ident._metadata = {"Tony": {"samples": 1},
+                                "KK": {"samples": 1}}
+        emb = 0.7 * t + 0.8 * k  # own~0.66, other~0.75
+        with patch.object(speaker_id, "AUTO_LEARN_FOREIGN_MIN", 0.90):
+            self.assertFalse(self._learn(emb))
+        self.assertEqual(len(self.ident._prints["Tony"]), 1)
+
+    def test_refusal_streak_quarantines_and_fires_event(self):
+        self._setup_profiles()
+        t, k = _vec(70), _vec(71)
+        emb = 0.75 * t + 0.65 * k
+        emb /= np.linalg.norm(emb)
+        for _ in range(speaker_id.QUARANTINE_REFUSALS):
+            self.assertFalse(self._learn(emb))
+        self.assertTrue(self.ident._metadata["Tony"]["quarantined"])
+        self.assertEqual(len(self.events), 1)
+        self.assertEqual(self.events[0]["name"], "Tony")
+        self.assertEqual(
+            self.events[0]["best_other_name"], "KK")
+        # quarantined → early return before embedding; no more events
+        with patch.object(self.ident, "_compute_embedding") as m:
+            self.assertFalse(
+                self.ident.auto_learn("Tony", b"\x00" * 1000))
+        m.assert_not_called()
+        self.assertEqual(len(self.events), 1)
+
+    def test_success_resets_refusal_streak(self):
+        self._setup_profiles()
+        t, k = _vec(70), _vec(71)
+        bad = 0.75 * t + 0.65 * k
+        bad /= np.linalg.norm(bad)
+        self.assertFalse(self._learn(bad))
+        self.assertFalse(self._learn(bad))
+        self.assertEqual(
+            self.ident._metadata["Tony"]["learn_refusals"], 2)
+        good = _vec(70) + 0.05 * _vec(72)
+        good /= np.linalg.norm(good)
+        self.assertTrue(self._learn(good))
+        self.assertNotIn("learn_refusals", self.ident._metadata["Tony"])
+        self.assertFalse(
+            self.ident._metadata["Tony"].get("quarantined"))
+
+    def test_set_quarantine_and_release(self):
+        self._setup_profiles()
+        self.assertTrue(self.ident.set_quarantine("tony"))
+        self.assertTrue(self.ident._metadata["Tony"]["quarantined"])
+        info = next(p for p in self.ident.enrolled_info()
+                    if p["name"] == "Tony")
+        self.assertTrue(info["quarantined"])
+        self.ident._metadata["Tony"]["learn_refusals"] = 2
+        self.assertTrue(
+            self.ident.set_quarantine("Tony", quarantined=False))
+        self.assertNotIn("quarantined", self.ident._metadata["Tony"])
+        self.assertNotIn("learn_refusals", self.ident._metadata["Tony"])
+        self.assertFalse(self.ident.set_quarantine("Nobody"))
+
+    def test_force_enroll_clears_quarantine(self):
+        self._setup_profiles()
+        self.ident._metadata["Tony"]["quarantined"] = True
+        self.ident._metadata["Tony"]["learn_refusals"] = 3
+        with patch.object(self.ident, "_compute_embedding",
+                          return_value=_vec(70)):
+            self.ident.enroll("Tony", b"\x00" * 2000, force=True)
+        self.assertNotIn("quarantined", self.ident._metadata["Tony"])
+        self.assertNotIn("learn_refusals", self.ident._metadata["Tony"])
+
+    def test_quarantine_flag_roundtrips(self):
+        import json, tempfile
+        with tempfile.TemporaryDirectory() as td:
+            path = os.path.join(td, "p.json")
+            ident = speaker_id.SpeakerIdentifier()
+            ident._profiles_path = speaker_id.Path(path)
+            ident._enrolled = {"Tony": _vec(80)}
+            ident._prints = {"Tony": [_vec(80)]}
+            ident._metadata = {"Tony": {"quarantined": True,
+                                        "learn_refusals": 3,
+                                        "samples": 1}}
+            ident._save_enrolled()
+            data = json.loads(open(path).read())
+            self.assertTrue(data["Tony"]["quarantined"])
+            self.assertEqual(data["Tony"]["learn_refusals"], 3)
+            fresh = speaker_id.SpeakerIdentifier()
+            fresh._profiles_path = ident._profiles_path
+            fresh._enrolled, fresh._prints, fresh._metadata = {}, {}, {}
+            fresh._load_enrolled()
+            self.assertTrue(fresh._metadata["Tony"]["quarantined"])
+            self.assertEqual(
+                fresh._metadata["Tony"]["learn_refusals"], 3)
+            self.assertTrue(fresh.enrolled_info()[0]["quarantined"])
+
+
+class SessionContestedAutoLearnTest(unittest.IsolatedAsyncioTestCase):
+    """SESSION_CONTESTED contested events suspend auto_learn for the
+    session (card speaker-auto-learn-quarantine leg 3): aborted pending
+    switches and strong-but-rejected chunks are contested evidence."""
+
+    async def _run(self, sequence):
+        ident = speaker_id.SpeakerIdentifier()
+        ident._enrolled, ident._prints, ident._metadata = {}, {}, {}
+        patcher = patch.object(ident, "auto_learn")
+        learn = patcher.start()
+        self.addCleanup(patcher.stop)
+        calls = []
+
+        async def on_ident(name, conf):
+            calls.append(name)
+
+        sess = speaker_id.SpeakerSession(ident, on_ident)
+        for row in sequence:
+            name, conf = row[0], row[1]
+            best_name = row[2] if len(row) > 2 else name
+            best_score = row[3] if len(row) > 3 else conf
+            with patch.object(ident, "identify_scored",
+                              return_value=(name, conf, best_name,
+                                            best_score)):
+                await sess._identify(b"\x00" * 1000)
+        return calls, sess, learn
+
+    async def test_strong_rejected_misses_suspend_auto_learn(self):
+        # Three chunks scoring over the identify bar yet naming nobody
+        # (margin/media contest) trip the contested counter.
+        calls, sess, learn = await self._run([
+            ("Tony", 0.9), ("Tony", 0.9),       # establish Tony
+            (None, 0.7, "Tony", 0.7),
+            (None, 0.7, "Tony", 0.7),
+            (None, 0.7, "Tony", 0.7),           # contested x3 → suspended
+            ("Tony", 0.9), ("Tony", 0.9),       # stable hits — no learn
+        ])
+        self.assertTrue(sess._auto_learn_suspended)
+        # only the switch-commit chunk learned before suspension
+        self.assertEqual(learn.call_count, 1)
+
+    async def test_switch_churn_suspends_auto_learn(self):
+        calls, sess, learn = await self._run([
+            ("Tony", 0.9), ("Tony", 0.9),       # establish Tony (learn x1)
+            ("Kung", 0.6),                       # pending Kung=1
+            ("Tony", 0.8),                       # abort → contested 1; learn
+            ("Kung", 0.6),                       # pending Kung=1
+            ("Michael", 0.6),                    # churn → contested 2
+            ("Tony", 0.8),                       # abort → contested 3, susp.
+            ("Tony", 0.9),                       # stable — no learn
+        ])
+        self.assertTrue(sess._auto_learn_suspended)
+        self.assertEqual(learn.call_count, 2)
+
+    async def test_weak_misses_are_not_contested(self):
+        calls, sess, learn = await self._run([
+            ("Tony", 0.9), ("Tony", 0.9),
+            (None, 0.3, "Tony", 0.3),           # under threshold — no count
+            (None, 0.3, "Tony", 0.3),
+            (None, 0.3, "Tony", 0.3),
+            ("Tony", 0.9),                      # still learns
+        ])
+        self.assertFalse(sess._auto_learn_suspended)
+        self.assertEqual(sess._contested, 0)
+        self.assertEqual(learn.call_count, 2)
+
+
 class ShadowModeTest(unittest.TestCase):
     """ADA_SPEAKER_SHADOW_MODEL: the shadow backend scores every identify
     probe in parallel but never changes the primary decision."""

@@ -1446,6 +1446,20 @@ async def voice_socket(ws: WebSocket) -> None:
                         f"{ev['shadow_score']:.2f} vs primary="
                         f"{ev['primary_name']}@{ev['primary_score']:.2f}")
             identifier.on_shadow = _on_shadow
+            # Auto-learn quarantine (card speaker-auto-learn-quarantine):
+            # a profile that keeps refusing foreign-matching prints trips
+            # meta.quarantined — surface it as an ops event so the digest
+            # can prompt a release or a clean force re-enroll.
+            def _on_quarantine(ev):
+                provider_ref[0]._emit_ops_event(
+                    "speaker_quarantine",
+                    f"speaker '{ev.get('name')}' auto-learn quarantined "
+                    f"after {ev.get('refusals')} consecutive refusals "
+                    f"(own={ev.get('own'):.2f} vs "
+                    f"'{ev.get('best_other_name')}'@{ev.get('best_other'):.2f})"
+                    " — auto-learn suspended until speaker_profiles "
+                    "release or a force re-enroll")
+            identifier.on_quarantine = _on_quarantine
             speaker_session = SpeakerSession(
                 identifier, _on_speaker, on_unrecognized=_on_unrecognized,
                 owner_speaker=owner_spk, on_likely_owner=_on_likely_owner,

@@ -392,9 +392,12 @@ speaker_profiles: >-
   name=<profile> person=<name|person.x> binds the profile to an HA
   person so both names resolve to one identity; display_name= sets a
   friendly name, rename_to=<new> renames the profile key (the old name
-  stays a working alias). Mutations need a full-access identity, or the
-  profile already bound to the caller's own person.* — never fire on a
-  secondary speaker's turn.
+  stays a working alias). 'quarantine' name=<profile> suspends
+  auto-learn for a suspect profile (it stops self-improving — the
+  contamination brake, auto-set after repeated auto-learn refusals);
+  'release' name=<profile> lifts it and resets the streak. Mutations
+  need a full-access identity, or the profile already bound to the
+  caller's own person.* — never fire on a secondary speaker's turn.
   Recognition trust model: a match is a cosine score at or above
   ADA_SPEAKER_THRESHOLD (default 0.45) with a 0.05 margin over the
   runner-up — a voiceprint, not proof of identity. A similar-sounding

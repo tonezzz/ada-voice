@@ -24,6 +24,14 @@ gated in-module by _may_mutate):
   enroll_file   — enroll a saved audio file as a print under name=
                   (person= binds the HA person). Mutating, same rules
                   as re-enroll.
+  quarantine    — suspend auto-learn for a profile (name=): the
+                  contamination brake for a print that keeps luring
+                  borderline foreign audio. Auto-set after repeated
+                  auto-learn refusals; manual set is for suspect
+                  profiles caught early.
+  release       — lift quarantine + reset the refusal streak so
+                  auto-learn resumes (a force re-enroll also clears it —
+                  it replaces the prints outright).
 
 Mutation rule: full-access identities (owner) always; a non-owner may
 only touch the profile bound to their own person.* (self-service fix —
@@ -39,9 +47,8 @@ DECLARATION = {
     "name": "speaker_profiles",
     "description": (
         "Enrolled voiceprint admin — action='list'|'match'|'remove'|"
-        "'re-enroll'|'alias'|'match_file'|'enroll_file'. 'match' names "
-        "which profile the current voice scores as; 'match_file'/"
-        "'enroll_file' do the same for a saved clip at path=."
+        "'re-enroll'|'alias'|'match_file'|'enroll_file'|'quarantine'|"
+        "'release'. 'match' names the best-scoring profile."
     ),
     "parameters": {
         "type": "object",
@@ -49,8 +56,9 @@ DECLARATION = {
             "action": {
                 "type": "string",
                 "description": "'list' (default), 'match', 'remove', "
-                               "'re-enroll', 'alias', 'match_file', or "
-                               "'enroll_file'.",
+                               "'re-enroll', 'alias', 'match_file', "
+                               "'enroll_file', 'quarantine', or "
+                               "'release'.",
             },
             "path": {
                 "type": "string",
@@ -88,7 +96,8 @@ DECLARATION = {
     },
 }
 
-_MUTATING = {"remove", "re-enroll", "reenroll", "alias", "enroll_file"}
+_MUTATING = {"remove", "re-enroll", "reenroll", "alias", "enroll_file",
+             "quarantine", "release"}
 _PERSON_RE = re.compile(r"^person\.[a-z0-9_]+$")
 
 
@@ -403,6 +412,30 @@ async def _alias(runner: Any, ident: Any, args: dict[str, Any]) -> dict[str, Any
             "note": "both names now resolve to this one profile"}
 
 
+async def _set_quarantine(runner: Any, ident: Any, args: dict[str, Any],
+                         release: bool) -> dict[str, Any]:
+    """quarantine/release — the auto-learn brake. Same mutation gate as
+    remove: full-access identity or the profile's own bound person."""
+    target, err = _resolve_or_err(ident, args.get("name"))
+    if err:
+        return err
+    deny = _may_mutate(runner, ident.get_ha_person(target))
+    if deny:
+        return {"ok": False, "error": deny}
+    if not ident.set_quarantine(target, quarantined=not release):
+        return {"ok": False, "error": f"could not update '{target}'"}
+    _log("speaker-profile-released" if release
+         else "speaker-profile-quarantined", target, runner)
+    if release:
+        return {"ok": True, "released": target,
+                "note": "auto-learn resumes for this profile — the "
+                        "refusal streak is reset"}
+    return {"ok": True, "quarantined": target,
+            "note": "auto-learn is suspended for this profile — it stops "
+                    "self-improving until action='release' or a force "
+                    "re-enroll replaces its prints"}
+
+
 async def _resolve_person(runner: Any, person: str) -> dict | None:
     try:
         return await runner.context.ha_client.resolve_person(person)
@@ -444,6 +477,10 @@ async def run(runner: Any, **args: Any) -> dict[str, Any]:
         return await _reenroll(runner, ident, args)
     if action == "alias":
         return await _alias(runner, ident, args)
+    if action == "quarantine":
+        return await _set_quarantine(runner, ident, args, release=False)
+    if action == "release":
+        return await _set_quarantine(runner, ident, args, release=True)
     return {"ok": False, "error": (
         f"unknown action {action!r} — use list, match, match_file, "
-        "enroll_file, remove, re-enroll, or alias")}
+        "enroll_file, remove, re-enroll, alias, quarantine, or release")}

@@ -131,6 +131,26 @@ RECENT_SECONDS = float(os.environ.get("ADA_SPEAKER_RECENT_S", "30"))
 # the chunk as an extra print — profiles improve with use instead of
 # staying frozen at first-enrollment quality.
 AUTO_LEARN_MIN_CONF = float(os.environ.get("ADA_SPEAKER_AUTO_LEARN_MIN", "0.60"))
+# Foreign-print gate for auto-learn (card speaker-auto-learn-quarantine):
+# a chunk that identifies as *name* is still refused when its best cosine
+# against ANY print of ANY OTHER enrolled profile reaches this floor —
+# or beats the speaker's own best print. Without it a polluted centroid
+# attracts borderline audio and each accepted print pollutes further
+# (the 2026-12-22/23 flywheel: TTS bleed, then Tony's voice re-learned
+# into the cleaned 'kk' profile at 0.66).
+AUTO_LEARN_FOREIGN_MIN = float(
+    os.environ.get("ADA_SPEAKER_AUTO_LEARN_FOREIGN_MIN", "0.60"))
+# Consecutive foreign-gate refusals that auto-quarantine a profile —
+# meta[quarantined] suspends auto_learn until speaker_profiles release
+# or a force re-enroll clears it.
+QUARANTINE_REFUSALS = int(
+    os.environ.get("ADA_SPEAKER_QUARANTINE_REFUSALS", "3"))
+# Contested-identification events inside one SpeakerSession (aborted
+# pending speaker switches + strong-but-rejected chunks) that suspend
+# auto_learn for the session — a flip-flopping session must not grow
+# voiceprints.
+SESSION_CONTESTED = int(
+    os.environ.get("ADA_SPEAKER_SESSION_CONTESTED", "3"))
 
 # File-input path (card line-voice-enroll-recognize): LINE/TG voice clips
 # land as .m4a/.ogg files — match/enroll straight from disk instead of a
@@ -312,6 +332,9 @@ class SpeakerIdentifier:
         self._shadow_tried = False
         # callable(dict) — the server wires ops events on disagreements.
         self.on_shadow: Callable[[dict], None] | None = None
+        # callable(dict) — fired once when auto-learn refusals quarantine
+        # a profile; the server turns it into an ops event.
+        self.on_quarantine: Callable[[dict], None] | None = None
         self.shadow_stats = {"probes": 0, "agree": 0, "disagree": 0}
         self._profiles_path = Path(
             os.environ.get(
@@ -481,6 +504,13 @@ class SpeakerIdentifier:
                 if entry.get("aliases"):
                     meta["aliases"] = [
                         str(a) for a in entry["aliases"] if str(a).strip()]
+                if entry.get("quarantined"):
+                    meta["quarantined"] = True
+                if entry.get("learn_refusals"):
+                    try:
+                        meta["learn_refusals"] = int(entry["learn_refusals"])
+                    except (TypeError, ValueError):
+                        pass
                 self._metadata[name] = meta
         logger.info("loaded %d enrolled speaker profiles from %s", len(self._enrolled), self._profiles_path)
 
@@ -525,6 +555,10 @@ class SpeakerIdentifier:
                 entry["media"] = True
             if meta.get("aliases"):
                 entry["aliases"] = list(meta["aliases"])
+            if meta.get("quarantined"):
+                entry["quarantined"] = True
+            if meta.get("learn_refusals"):
+                entry["learn_refusals"] = int(meta["learn_refusals"])
             data[name] = entry
         self._profiles_path.write_text(json.dumps(data, indent=2))
 
@@ -542,6 +576,8 @@ class SpeakerIdentifier:
                 "display_name": self._metadata.get(name, {}).get("display_name"),
                 "samples": self._metadata.get(name, {}).get("samples") or 1,
                 "media": bool(self._metadata.get(name, {}).get("media")),
+                "quarantined": bool(
+                    self._metadata.get(name, {}).get("quarantined")),
                 "aliases": list(
                     self._metadata.get(name, {}).get("aliases") or []),
             }
@@ -583,6 +619,27 @@ class SpeakerIdentifier:
         logger.info("updated metadata for '%s': ha_person=%s display_name=%s media=%s",
                     name, meta.get("ha_person"), meta.get("display_name"),
                     meta.get("media"))
+        return True
+
+    def set_quarantine(self, name: str, quarantined: bool = True) -> bool:
+        """Manually quarantine/release a profile's auto-learn.
+
+        quarantined=True suspends auto_learn for the profile (the
+        contamination brake — speaker_profiles action='quarantine');
+        False clears the flag AND the refusal streak
+        (action='release'). A force re-enroll also clears both — it
+        replaces the prints outright, which is the actual fix."""
+        resolved = self.resolve_name(name)
+        if resolved is None:
+            return False
+        meta = self._metadata.setdefault(resolved, {})
+        if quarantined:
+            meta["quarantined"] = True
+        else:
+            meta.pop("quarantined", None)
+            meta.pop("learn_refusals", None)
+        self._save_enrolled()
+        logger.info("speaker '%s' quarantine=%s", resolved, quarantined)
         return True
 
     def resolve_name(self, token: str | None) -> str | None:
@@ -776,8 +833,11 @@ class SpeakerIdentifier:
         prev = self._metadata.get(name, {})
         if force:
             # replace outright — merging into a stale/poisoned profile is
-            # the failure mode we're recovering from
+            # the failure mode we're recovering from. Also the manual
+            # quarantine release: fresh prints + cleared refusal streak.
             self._prints[name] = []
+            prev.pop("quarantined", None)
+            prev.pop("learn_refusals", None)
         elif name not in self._prints and name in self._enrolled:
             # v1→v2 migration: seed prints with the existing centroid so the
             # first v2 enrollment extends rather than replaces the profile.
@@ -855,13 +915,40 @@ class SpeakerIdentifier:
         own-voice guard re-checks the chunk against the speaker's best
         stored print (a confident-but-marginal edge hit doesn't get to
         pull the centroid toward a foreign voice). No audio file, no
-        event-log spam — this fires per identified chunk."""
+        event-log spam — this fires per identified chunk.
+
+        Quarantine guards (card speaker-auto-learn-quarantine):
+          - meta[quarantined] profiles never auto-learn — release or a
+            force re-enroll is required.
+          - the foreign-print gate refuses a chunk whose best cosine
+            against ANY print of ANY OTHER enrolled profile reaches
+            AUTO_LEARN_FOREIGN_MIN or beats the speaker's own best
+            print. AUTO_SPEAKER_QUARANTINE_REFUSALS consecutive refusals
+            auto-set the quarantine flag and fire on_quarantine."""
         if name not in self._enrolled or self.is_media(name):
+            return False
+        meta = self._metadata.setdefault(name, {})
+        if meta.get("quarantined"):
             return False
         emb = self._compute_embedding(pcm16, sample_rate)
         prints = self._prints.setdefault(name, [self._enrolled[name]])
         own = max(_cosine_similarity(emb, p) for p in prints)
         if own < AUTO_LEARN_MIN_CONF:
+            return False
+        # Foreign-print gate — same scan shape as enroll()'s
+        # contamination guard: max cosine vs every print of every OTHER
+        # enrolled profile (media sinks included — a chunk hugging a
+        # media print is not this speaker's voice either).
+        best_other, best_other_name = 0.0, None
+        for other in self._enrolled:
+            if other == name:
+                continue
+            for ref in self._prints.get(other) or [self._enrolled[other]]:
+                score = _cosine_similarity(emb, ref)
+                if score > best_other:
+                    best_other, best_other_name = score, other
+        if best_other >= own or best_other >= AUTO_LEARN_FOREIGN_MIN:
+            self._note_learn_refusal(name, own, best_other, best_other_name)
             return False
         prints.append(emb)
         centroid = _centroid(prints)
@@ -871,12 +958,48 @@ class SpeakerIdentifier:
             prints.pop(worst)
             centroid = _centroid(prints)
         self._enrolled[name] = centroid
-        meta = self._metadata.setdefault(name, {})
         meta["samples"] = len(prints)
+        meta.pop("learn_refusals", None)  # streak reset on success
         self._save_enrolled()
         logger.info("auto-learned voiceprint for '%s' (own=%.2f, samples=%d)",
                     name, own, len(prints))
         return True
+
+    def _note_learn_refusal(self, name: str, own: float,
+                            best_other: float,
+                            best_other_name: str | None) -> None:
+        """Count one foreign-gate auto-learn refusal; auto-quarantine the
+        profile once the consecutive streak hits QUARANTINE_REFUSALS and
+        fire on_quarantine so the server can raise an ops event."""
+        meta = self._metadata.setdefault(name, {})
+        streak = int(meta.get("learn_refusals") or 0) + 1
+        meta["learn_refusals"] = streak
+        self._save_enrolled()
+        if streak < QUARANTINE_REFUSALS or meta.get("quarantined"):
+            logger.info(
+                "auto-learn refused for '%s' (%d/%d): own=%.2f "
+                "best_other=%s@%.2f",
+                name, streak, QUARANTINE_REFUSALS, own,
+                best_other_name, best_other)
+            return
+        meta["quarantined"] = True
+        self._save_enrolled()
+        logger.warning(
+            "speaker '%s' quarantined — %d consecutive auto-learn refusals "
+            "(own=%.2f best_other=%s@%.2f); auto-learn suspended until "
+            "speaker_profiles release or a force re-enroll",
+            name, streak, own, best_other_name, best_other)
+        if self.on_quarantine is not None:
+            try:
+                self.on_quarantine({
+                    "name": name,
+                    "refusals": streak,
+                    "own": round(own, 3),
+                    "best_other": round(best_other, 3),
+                    "best_other_name": best_other_name,
+                })
+            except Exception:
+                pass
 
     def _save_sample_audio(self, name: str, pcm16: bytes) -> str | None:
         """Persist the enrollment clip under speaker_samples/<slug>/ and
@@ -1057,6 +1180,13 @@ class SpeakerSession:
         self._unrecognized_notified = False
         self._switch_pending: str | None = None
         self._switch_count = 0
+        # Contested-identity events (aborted pending switches + chunks
+        # that scored over threshold yet identified as nobody) —
+        # SESSION_CONTESTED of them suspend auto_learn for the session:
+        # a flip-flopping session must not grow voiceprints
+        # (card speaker-auto-learn-quarantine).
+        self._contested = 0
+        self._auto_learn_suspended = False
         # Rolling tail of ALL fed audio (not consumed by identification) —
         # enroll_from_buffer needs the voice that was just speaking even
         # after identify() consumed its chunk. Capped at RECENT_SECONDS.
@@ -1104,6 +1234,16 @@ class SpeakerSession:
         self._identifying = True
         self._task = asyncio.create_task(self._identify(chunk))
 
+    def _note_contested(self, why: str) -> None:
+        """Count one contested-identity event; once the streak hits
+        SESSION_CONTESTED, auto_learn is suspended for the rest of the
+        session — flip-flopping/challenged audio must not grow prints."""
+        self._contested += 1
+        if not self._auto_learn_suspended and self._contested >= SESSION_CONTESTED:
+            self._auto_learn_suspended = True
+            logger.warning(
+                "speaker session contested x%d (%s) — auto-learn "
+                "suspended for this session", self._contested, why)
 
     async def _identify(self, chunk: bytes) -> None:
         try:
@@ -1179,6 +1319,10 @@ class SpeakerSession:
                 if name == self._switch_pending:
                     self._switch_count += 1
                 else:
+                    if self._switch_pending is not None:
+                        # a different candidate took over the pending
+                        # slot — identity is contested
+                        self._note_contested("switch churn")
                     self._switch_pending = name
                     self._switch_count = 1
                 if self._switch_count < after:
@@ -1194,18 +1338,26 @@ class SpeakerSession:
                 # wrong name.
                 self._pending_voice.clear()
                 logger.info("speaker identified: %s (%.0f%%)", name, confidence * 100)
-                if confidence >= AUTO_LEARN_MIN_CONF:
+                if (confidence >= AUTO_LEARN_MIN_CONF
+                        and not self._auto_learn_suspended):
                     self._identifier.auto_learn(name, chunk)
                 await self._on_identified(name, confidence)
             else:
                 # stable same-speaker hit or a miss — either way a pending
                 # switch doesn't accrue (single-frame outliers shouldn't
                 # count toward changing identity)
+                if self._switch_pending is not None:
+                    self._note_contested("pending switch aborted")
                 self._switch_pending = None
                 self._switch_count = 0
+                if name is None and confidence >= self._threshold:
+                    # scored over the identify bar yet named nobody —
+                    # margin/media contest; contested evidence
+                    self._note_contested("strong score rejected")
                 if name is not None:
                     self._last_hit_at = time.monotonic()
-                if name is not None and confidence >= AUTO_LEARN_MIN_CONF:
+                if (name is not None and confidence >= AUTO_LEARN_MIN_CONF
+                        and not self._auto_learn_suspended):
                     # stable hit — profile still improves with use
                     self._identifier.auto_learn(name, chunk)
                 if name is None:
