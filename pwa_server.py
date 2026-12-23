@@ -3709,7 +3709,9 @@ async def control_socket(ws: WebSocket) -> None:
                         seen.add(key)
                         cmd = text.split("phone-cmd:", 1)[1].strip()
                         await ws.send_text(json.dumps(
-                            {"type": "phone_cmd", "cmd": cmd}))
+                            {"type": "phone_cmd", "cmd": cmd,
+                             "at": cm.get("at"), "from": cm.get("from"),
+                             "text": text}))
                     if len(seen) > 500:
                         seen.clear()
                     # needs-you push: new unanswered decision items
