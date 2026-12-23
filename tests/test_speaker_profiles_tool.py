@@ -288,6 +288,74 @@ class MutationGateTest(unittest.TestCase):
         self.assertFalse(sess.enroll_calls)
 
 
+class QuarantineActionTest(unittest.TestCase):
+    """quarantine/release — the auto-learn brake (card
+    speaker-auto-learn-quarantine). Same mutation gate as remove:
+    full-access identity or the profile's own bound person; secondary
+    turns never mutate."""
+
+    def setUp(self):
+        self.ident = _identifier()
+        self.ident._enrolled = {"พรศิริ": _vec(1), "Tony": _vec(2)}
+        self.ident._prints = {"พรศิริ": [_vec(1)], "Tony": [_vec(2)]}
+        self.ident._metadata = {
+            "พรศิริ": {"ha_person": "person.kk", "samples": 1},
+            "Tony": {"ha_person": "person.tony", "samples": 1},
+        }
+        self.tool = _load_tool()
+        self._get = patch.object(
+            speaker_id.SpeakerIdentifier, "get", return_value=self.ident)
+        self._get.start()
+        self.addCleanup(self._get.stop)
+        self._save = patch.object(self.ident, "_save_enrolled")
+        self._save.start()
+        self.addCleanup(self._save.stop)
+
+    def test_owner_quarantines_and_releases(self):
+        out = _run(self.tool, _runner(), action="quarantine", name="Tony")
+        self.assertTrue(out["ok"], out)
+        self.assertTrue(self.ident._metadata["Tony"]["quarantined"])
+        info = next(p for p in self.ident.enrolled_info()
+                    if p["name"] == "Tony")
+        self.assertTrue(info["quarantined"])
+        out = _run(self.tool, _runner(), action="release", name="Tony")
+        self.assertTrue(out["ok"], out)
+        self.assertNotIn("quarantined", self.ident._metadata["Tony"])
+
+    def test_release_resets_refusal_streak(self):
+        self.ident._metadata["Tony"]["learn_refusals"] = 2
+        out = _run(self.tool, _runner(), action="release", name="Tony")
+        self.assertTrue(out["ok"], out)
+        self.assertNotIn("learn_refusals", self.ident._metadata["Tony"])
+
+    def test_quarantine_accepts_alias(self):
+        self.ident._metadata["พรศิริ"]["aliases"] = ["kk"]
+        out = _run(self.tool, _runner(), action="quarantine", name="kk")
+        self.assertTrue(out["ok"], out)
+        self.assertTrue(self.ident._metadata["พรศิริ"]["quarantined"])
+
+    def test_non_owner_denied_foreign_profile(self):
+        out = _run(self.tool, _runner(identity="person.kk", full=False),
+                   action="quarantine", name="Tony")
+        self.assertFalse(out["ok"])
+        self.assertNotIn("quarantined", self.ident._metadata["Tony"])
+
+    def test_self_service_own_profile(self):
+        out = _run(self.tool, _runner(identity="person.kk", full=False),
+                   action="quarantine", name="พรศิริ")
+        self.assertTrue(out["ok"], out)
+        self.assertTrue(self.ident._metadata["พรศิริ"]["quarantined"])
+
+    def test_secondary_turn_never_mutates(self):
+        out = _run(self.tool, _runner(secondary=True), action="release",
+                   name="Tony")
+        self.assertFalse(out["ok"])
+
+    def test_unknown_profile_errors(self):
+        out = _run(self.tool, _runner(), action="quarantine", name="Nobody")
+        self.assertFalse(out["ok"])
+
+
 class CallerSessionTest(unittest.TestCase):
     """_CALLER_SPEAKER_SESSION resolves the CALLING session's buffer —
     an explicit None (text channel, speaker ID off, a provider that
