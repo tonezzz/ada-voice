@@ -2810,7 +2810,8 @@ def _builtin_declarations() -> list[dict[str, Any]]:
             "description": (
                 "The operator's Google Drive — action='search'|'show'|'get'|"
                 "'update' (absorbs drive_*; for archived deed/ID sets use docs "
-                "action='search'). update is confirmed-gated."
+                "action='search'). Trip files: see tool_guide drive entry. "
+                "update is confirmed-gated."
             ),
             "parameters_json_schema": {
                 "type": "object",
