@@ -610,7 +610,11 @@ kanban: >-
   Stale-write guard: pass expected_updated=<updated stamp from your last
   read> on comment/move/respond — the write refuses with stale=true when
   the card changed underneath you; re-read, reconcile, retry if still
-  applicable.
+  applicable. Never claim the board is unreachable or a write failed
+  without a kanban call THIS session — cms_read/memory misses say
+  nothing about board-api; if unsure call action='list' first and
+  report what it actually returns (session 46e21cd543
+  phantom-unreachable, ADA-3169).
 
 ada_track_device: >-
   action='where' (default) locates one device — device= is fuzzy
