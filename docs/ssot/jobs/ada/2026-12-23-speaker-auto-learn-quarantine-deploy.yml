@@ -1,0 +1,58 @@
+# SSOT Job: speaker auto-learn quarantine — idc03 deploy of the hybrid
+# implementation (2585d2b / merge 6cd77e1).
+# Card: speaker-auto-learn-quarantine-impl-spec-gap — the only uncovered
+# spec item left by dispatch 20261223-080532 was "then deploy-ada.sh on
+# idc03". This dispatch (20261223-083211 on idc02) ran the deploy and
+# verified the result live — no code changes.
+
+title: Deploy speaker auto-learn quarantine hybrid to idc03 production
+subtitle: >
+  deploy-ada.sh ff-merged 972ecdc2 -> 6cd77e1 on idc03, both pre-flight
+  gates green, drain honored, all 7 ada-* units restarted and active.
+  The foreign-print gate, quarantine flag, and contested-session
+  auto-learn suppression are now live.
+
+planning:
+  goal: |
+    Close the last spec item of speaker-auto-learn-quarantine-impl:
+    run ~/.local/bin/deploy-ada.sh on idc03 so origin/main 6cd77e1
+    (containing 2585d2b) goes live on ada-ha-tony and the relay fleet.
+  decisions: |
+    - Verified pre-state before deploying: idc03 checkout clean on main
+      @ 972ecdc2, origin/main ahead by exactly the quarantine merge
+      plus docs-only dispatch outcomes; installed deploy-ada.sh
+      byte-identical to repo canonical (no drift); scripts/deploy-ada.sh
+      untouched by the pending diff so the self-drift gate passes.
+    - Ran the deploy unattended over ssh from idc02 — the script's own
+      gates (mass-delete, tool-lint, pytest) are the safety boundary;
+      no DEPLOY_FORCE needed.
+  evidence: |
+    - deploy-ada.sh output: merged 972ecdc2 -> 6cd77e1b8af; tools
+      snapshot synced (81 tool rows); tool-lint clean (68 pre-existing
+      warnings); pytest 2200 passed, 33 subtests, 225s; drain waited
+      full 45s grace on ada-ha-tony:1 live /ws session then restarted
+      anyway (per-turn transcript append — nothing lost); all 7 units
+      active: ada-ha-tony ada-ai-kraut ada-tg-relay-kk ada-tg-relay-mn
+      ada-kk ada-line-relay ada-tg-relay.
+    - Post-deploy: idc03 ~/CascadeProjects/ada-voice HEAD = 6cd77e1,
+      tree clean; backend/speaker_id.py carries 19 'quarantined'
+      references, tools.d/speaker_profiles.py 3, pwa_server.py wires
+      on_quarantine x2.
+    - GET http://127.0.0.1:8002/api/health -> ok:true; journal sweep
+      since restart shows no tracebacks (only pre-existing benign tool
+      warnings); voice.speaker_id logging live in the journal
+      ("identify ambiguous: person ratree=0.12 ... unrecognized").
+    - /api/speakers returns 401 unauthenticated — auth gate intact;
+      enrolled_info's new quarantined field rides behind it.
+  watch: |
+    - First real auto_learn foreign-gate refusal in production will
+      bump meta.learn_refusals; at 3 consecutive it auto-sets
+      meta.quarantined and emits a speaker_quarantine ops event —
+      check the ops feed / journal for 'speaker_quarantine' if a
+      profile ever stops auto-learning.
+    - ADA_SPEAKER_AUTO_LEARN_FOREIGN_MIN / ADA_SPEAKER_QUARANTINE_
+      REFUSALS / ADA_SPEAKER_SESSION_CONTESTED are env-tunable on the
+      units; defaults 0.60 / 3 / 3 per the impl card.
+    - Drain expired with 1 live session on ada-ha-tony — expected;
+      that turn's reply may have been cut mid-flight (transcript
+      already appended per turn).
