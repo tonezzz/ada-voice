@@ -3682,6 +3682,7 @@ async def control_socket(ws: WebSocket) -> None:
     logger.info("ws-control connect owner=%s caller=%s", owner, caller)
     _control_clients[owner] = ws
     seen: set[str] = set()
+    ny_seen: set[str] = set()
     last_poll = 0.0
     try:
         await ws.send_text(json.dumps({"type": "hello", "owner": owner}))
@@ -3711,15 +3712,48 @@ async def control_socket(ws: WebSocket) -> None:
                             {"type": "phone_cmd", "cmd": cmd}))
                     if len(seen) > 500:
                         seen.clear()
+                    # needs-you push: new unanswered board requests
+                    attn, _ae, _as = await _board.request(
+                        hc, "GET", "/board/attention?oldest=5")
+                    for card in ((attn or {}).get("pending_requests")
+                                 or []):
+                        for r in (card.get("requests") or []):
+                            if r.get("answer") or \
+                                    r.get("status") == "answered":
+                                continue
+                            ny_key = f"{card.get('id')}|{r.get('id')}"
+                            if ny_key in ny_seen:
+                                continue
+                            ny_seen.add(ny_key)
+                            await ws.send_text(json.dumps({
+                                "type": "needs_you",
+                                "card": card.get("id"),
+                                "card_title": card.get("title"),
+                                "request_id": r.get("id"),
+                                "ask": r.get("ask"),
+                            }))
+                    if len(ny_seen) > 500:
+                        ny_seen.clear()
                 try:
                     msg = await asyncio.wait_for(
                         ws.receive(), _CONTROL_POLL_S)
                     if msg.get("text"):
                         with suppress(ValueError, TypeError):
                             evt = json.loads(msg["text"])
+                            etype = evt.get("type")
                             logger.debug(
                                 "ws-control owner=%s event=%s",
-                                owner, evt.get("type"))
+                                owner, etype)
+                            if etype == "beat":
+                                # app liveness beat — forward to the same
+                                # board-api ingest the HTTP path uses so
+                                # phone-watchdog sees no difference.
+                                payload = {k: v for k, v in evt.items()
+                                           if k != "type"}
+                                payload["via"] = "ws-control"
+                                await _board.request(
+                                    hc, "POST", "/phone-heartbeat",
+                                    json=payload)
                 except asyncio.TimeoutError:
                     pass
     except WebSocketDisconnect:
