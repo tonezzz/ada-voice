@@ -1,0 +1,21 @@
+# systemd USER unit — idc03 checkout (~/.config/systemd/user/).
+# Refreshes the per-instance memory digest docs on the ops plane
+# (ada-ha-recall-summary-<instance>, key memory-digest) — the precomputed
+# bank index + standing rules the session prime injects as ONE ~1KB block
+# instead of 4 listings + 3 prime-flag queries (ADA-3052 arm 2). Also runs
+# the bounded auto-promote pass (arm 3): meta.prime=true on high
+# use_count / recently-verified docs, max 20/bank/run, reversible via
+# `memory_digest.py --promote --demote --apply`.
+# Install: cp to ~/.config/systemd/user/, systemctl --user daemon-reload,
+#          systemctl --user enable --now ada-memory-digest.timer
+[Unit]
+Description=Ada memory-bank digest -> ops-plane memory-digest docs
+Documentation=https://github.com/tonezzz/ada-voice docs/ssot/jobs/ada/2026-12-24-memory-context-loop.yml
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/CascadeProjects/ada-voice
+ExecStart=/usr/bin/env bash -lc 'PY=.venv/bin/python; [ -x "$PY" ] || PY=python3; exec "$PY" scripts/ada/memory_digest.py --all --promote --apply'
+# ~20 banks x several instances of listings + promote writes; whale banks
+# are skipped by the stats gate but the first run can be slow.
+TimeoutStartSec=900

@@ -1,0 +1,18 @@
+# systemd USER unit — idc03 checkout (~/.config/systemd/user/).
+# Weekly rollup of the ada-ha-memory-search-* ops-plane ledger into the
+# CMS page report/memory-search-ledger — per-bank hit rate, zero-hit
+# queries (missing-memory candidates), rank distribution, p50/p95
+# (ADA-3052 arm 6). The zero-hit feed drives bench-case growth
+# (tests/bench/memory_recall_cases.yml) and ada_remember writes.
+# Install: cp to ~/.config/systemd/user/, systemctl --user daemon-reload,
+#          systemctl --user enable --now ada-memory-search-ledger.timer
+[Unit]
+Description=Ada memory-search ledger rollup -> CMS report/memory-search-ledger
+Documentation=https://github.com/tonezzz/ada-voice docs/ssot/jobs/ada/2026-12-24-memory-context-loop.yml
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/CascadeProjects/ada-voice
+ExecStart=/usr/bin/env bash -lc 'PY=.venv/bin/python; [ -x "$PY" ] || PY=python3; exec "$PY" scripts/ada/memory_search_ledger_report.py --days 7'
+# Reads a week of ops-plane ledger collections + one CMS publish.
+TimeoutStartSec=300

@@ -138,6 +138,24 @@ cases:
     domain: general
     expect_none: true
 
+  # ---- prod zero-hit feedback (ADA-3052 arm 6 -> R5) ----
+  # Real zero-hit queries mined from the ops-plane search ledger
+  # (ada-ha-memory-search-tony, first week 2026-12-22). Voice-transcript
+  # fragments that are conversation, not memory lookups — the router
+  # should skip them before search; if they reach retrieval they must
+  # not produce a confident hit.
+  - id: skip-thai-trading-fragment
+    q: "เรื่องการเทรด"
+    split: tune
+    domain: personal
+    expect_none: true
+
+  - id: skip-system-error-log
+    q: "system error log"
+    split: tune
+    domain: general
+    expect_none: true
+
   # ---- people bank ----
   - id: kk-identity
     q: "who is KK"

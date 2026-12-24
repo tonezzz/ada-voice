@@ -1,0 +1,155 @@
+# SSOT Job: memory context-loop — digest prime + auto-promote + ledger rollup
+# Card: ada-memory-context-loop (Design 2026-12-22 — Gemini Live has NO
+# prompt caching; every injected token re-bills per turn, so the goal is
+# signal-per-token). Dispatch 20261224-141555.
+
+title: >
+  Per-instance memory digest doc feeds the session prime (one ~1KB ops
+  get instead of 4 listings + 3 prime-flag queries), bounded auto-promote
+  flips meta.prime on high-signal docs, and the search-ledger rollup runs
+  on a weekly timer
+
+context: |
+  Overnight session (ada-voice e8f75a11, 2026-12-24) landed arm 4 (bank
+  hints in tool descriptions) and arm 5 (durable search ledger writing
+  per-call records to ops-plane ada-ha-memory-search-<instance>). First
+  real ledger data: 21 searches, 12 degraded (embed pool sick),
+  fts-first:fallback serving hits; zero-hits were Thai conversational
+  fragments the router should skip. This dispatch lands the remaining
+  arms R1-R6.
+
+changes:
+  - file: scripts/ada/memory_digest.py
+    what: |
+      NEW — digest generator (arm 2 producer). For each instance in the
+      banks registry: per-bank doc counts (plane /v1/stats), bounded
+      active-doc listings (ADA_DIGEST_LIST_CAP=2000; whale banks skip the
+      pull entirely), top-10 by meta.use_count, top-5 by last_verified,
+      key index capped at 300 keys/bank. Banks sharing one collection
+      (personal vs personal-tony) merge to a single prime line. Renders
+      a full markdown doc plus a <!-- prime --> budgeted block
+      (ADA_DIGEST_PRIME_BUDGET=900 + 200 hard ceiling) and upserts ONE
+      doc per instance: collection ada-ha-recall-summary-<instance>
+      (ops plane — prefix already in OPS_COLLECTION_PREFIXES), key
+      memory-digest, kind=memory-digest.
+      --promote (arm 3): flips meta.prime=true on active docs with
+      use_count >= ADA_PRIME_PROMOTE_UC (10) OR last_verified within
+      ADA_PRIME_PROMOTE_DAYS (7) AND use_count >=
+      ADA_PRIME_PROMOTE_MIN_UC (3); bounded to
+      ADA_PRIME_PROMOTE_MAX (20) promotions/bank/run; marks
+      prime_auto=true + prime_reason + prime_at so --demote reverses
+      ONLY auto-promotions (manual prime:true untouched). Skips
+      non-writable and whale banks. Dry-run by default; --apply writes.
+      Logs 'prime promote bank= key= reason=' per card spec.
+  - file: backend/memory_ops.py
+    what: |
+      session_prime_text gains the digest consumer behind
+      ADA_MEMORY_DIGEST_PRIME (default OFF): fetch_memory_digest does ONE
+      get_document on ada-ha-recall-summary-<instance> (8s budget, same
+      class as fetch_cms_catalog), extracts the <!-- prime --> block,
+      caps at ADA_MEMORY_DIGEST_PRIME_MAX (1200) at a line boundary, and
+      injects it as a 'Memory index' part INSTEAD of the legacy 4-listing
+      'Known facts' + 3 prime-flag queries. Missing/unparseable doc
+      falls back to the legacy path. The legacy prime-flag path also got
+      the insertion-order fix: listings are oldest-first, so prime docs
+      are now sorted by _prime_doc_rank (use_count desc, last_verified
+      desc) before the 4-slot cap — required once auto-promote flags many
+      docs, otherwise the same oldest docs would win every session.
+  - file: backend/realtime_provider.py
+    what: |
+      tool_call session_event for ada_memory_search now carries
+      hit_keys (top-3 doc keys) + hit_banks — the ledger row joins on
+      session_id+ts, this joins the same call to the transcript so
+      'surfaced' vs 'used in answer' (arm 7 outcome attribution) is
+      auditable without model cooperation.
+  - file: scripts/ada-memory-digest.service / .timer
+    what: |
+      NEW systemd USER units (idc03 install): daily 05:50
+      `memory_digest.py --all --promote --apply` — digest for every
+      instance + bounded auto-promote. TimeoutStartSec=900.
+  - file: scripts/ada-memory-search-ledger.service / .timer
+    what: |
+      NEW systemd USER units (idc03 install): weekly Mon 06:10
+      `memory_search_ledger_report.py --days 7` -> CMS page
+      report/memory-search-ledger (arm 6 finish; page already worked
+      ad-hoc).
+  - file: tests/bench/memory_recall_cases.yml
+    what: |
+      Two real prod zero-hit queries from the ledger became expect_none
+      bench cases (R5 first pass): skip-thai-trading-fragment
+      ('เรื่องการเทรด', Thai voice fragment) and skip-system-error-log.
+      Verified live on the fts-first arm: false_positive_rate 0.0.
+  - file: tests/test_memory_digest.py / tests/test_memory_recall_extras.py
+    what: |
+      18 new tests: render merge/whale/budget/markers, promote
+      thresholds+caps+non-writable skip, discover_instances, collect_bank
+      whale gate + inactive filter; fetch_memory_digest markers/fallback,
+      digest-prime inject/skip/fallback, prime-flag use_count ranking.
+
+ssot_jobs_entries_needed:
+  # ssot.jobs.yml lives in the chaba repo — register post-merge (this
+  # dispatch cannot write chaba). Suggested entries:
+  - id: ada-memory-digest
+    host: idc03
+    dispatch: systemd
+    on_calendar: '*-*-* 05:50:00'
+    persistent: true
+    timeout: 900s
+    cwd: '%h/CascadeProjects/ada-voice'
+    exec: >-
+      /usr/bin/env bash -lc 'PY=.venv/bin/python; [ -x "$PY" ] || PY=python3;
+      exec "$PY" scripts/ada/memory_digest.py --all --promote --apply'
+    note: 'ADA-3052 arm2+arm3 — committed units scripts/ada-memory-digest.{service,timer}'
+  - id: ada-memory-search-ledger
+    host: idc03
+    dispatch: systemd
+    on_calendar: 'Mon *-*-* 06:10:00'
+    persistent: true
+    timeout: 300s
+    cwd: '%h/CascadeProjects/ada-voice'
+    exec: >-
+      /usr/bin/env bash -lc 'PY=.venv/bin/python; [ -x "$PY" ] || PY=python3;
+      exec "$PY" scripts/ada/memory_search_ledger_report.py --days 7'
+    note: 'ADA-3052 arm6 — committed units scripts/ada-memory-search-ledger.{service,timer}'
+
+install: |
+  Post-merge on idc03 (prod checkout):
+    cp scripts/ada-memory-digest.{service,timer} \
+       scripts/ada-memory-search-ledger.{service,timer} \
+       ~/.config/systemd/user/
+    systemctl --user daemon-reload
+    systemctl --user enable --now ada-memory-digest.timer \
+      ada-memory-search-ledger.timer
+  Then register both in chaba docs/ssot/infrastructure/ssot.jobs.yml so
+  jobs-render-drift does not flag declared-but-uninstalled units.
+  ADA_MEMORY_DIGEST_PRIME stays OFF until the digest proves out live —
+  flip per-instance via the ada service env file after one clean digest
+  cycle + a session-prime spot check.
+
+verification:
+  - "python3 scripts/ada/memory_digest.py --instance tony -> digest
+    written, 25 banks (20 listed, 5 whale), prime block ~728 chars"
+  - "ops-plane doc ada-ha-recall-summary-tony/memory-digest verified
+    (53KB full doc; prime block lists per-bank one-liners + standing
+    rules)"
+  - "promote/demote live-verified on dev-scratch — bumped use_count->12,
+    --promote --apply set prime=true/prime_auto=true/prime_reason/
+    prime_at; --demote --apply reversed to prime=false/prime_auto=false/
+    prime_reason=demoted; use_count restored to 8"
+  - "bench — 2 new expect_none cases -> false_positive_rate 0.0 on
+    --arm fts-first against live MDDB"
+  - "pytest tests/test_memory_digest.py tests/test_memory_recall_extras.py
+    -> 48 passed; memory/provider subset -> 273 passed"
+  - "python3 scripts/tool-lint.py -> clean"
+
+notes:
+  - MDDB_BASE_URL must point at the leader (:11023) for bank-collection
+    reads — on idc03 the 127.0.0.1 default is correct; from idc02 set
+    MDDB_BASE_URL=http://100.102.134.91:11023/v1. Ops/CMS planes have
+    fleet-canonical defaults in backend/mddb_planes.py.
+  - "The digest prime flag is default-OFF — enable per service env
+    (ADA_MEMORY_DIGEST_PRIME=1) after the first timer-fired digest lands
+    and one live session prime is spot-checked for token delta."
+  - use_count still means 'surfaced' not 'used' — arm 7 attribution now
+    has the join keys (hit_keys on tool_call + ledger top[]) but the
+    transcript-side 'used in answer' audit remains follow-up work.
