@@ -1,0 +1,82 @@
+# SSOT Job: memory context-loop — gen=5 spec-gap close-out (verify-only)
+# Card: ada-memory-context-loop-spec-gap-spec-gap-sp-spec-gap-78ba11
+# (parent chain root ada-memory-context-loop / ADA-3052). Dispatch
+# 20261225-022327, host idc02. Parent trail:
+# docs/ssot/jobs/ada/2026-12-24-memory-context-loop-ops.yml,
+# docs/ssot/jobs/ada/2026-12-24-memory-context-loop-gen3-closeout.yml,
+# docs/ssot/jobs/ada/2026-12-25-memory-context-loop-gen2-run1-closeout.yml,
+# docs/ssot/jobs/ada/2026-12-25-memory-context-loop-gen4-closeout.yml.
+
+title: >
+  ADA-3052 gen=5 close-out — R4 re-verified live again (ledger timer
+  enabled next Mon 06:10 +07, digest timer next Fri 05:50 +07 today,
+  CMS report fresh, report --dry-run rc=0 identical stats); chaba
+  master still lacks the ssot.jobs.yml entries — ADA-3215 queued pos 3,
+  sole blocker transient idc03 overload (load/core ~2.0 > 0.7)
+
+context: |
+  Gen=5 remainder carried the same single item as gen=4: "R4 rollup
+  timer — ssot.jobs.yml entry running memory_search_ledger_report.py ->
+  CMS page". Gen=3 established the functional half is live
+  (hand-installed ada-memory-search-ledger.{service,timer} on idc03,
+  enabled, first run rc=0, CMS page report/memory-search-ledger
+  published) and carded the manifest half as ADA-3215 in the chaba
+  repo. Gen=4 re-verified and confirmed nothing in an ada-voice
+  worktree can land a chaba-repo YAML edit. This session re-verified
+  end-state a third time and root-caused the recurring cosmetic
+  systemd warning on the hand-installed ledger unit.
+
+changes:
+  - file: board card ssot-jobs-yml-register-ada-memory-digest-e5873b (ADA-3215)
+    what: |
+      No state change needed — still action.status=queued, queue pos 3,
+      lane=devin, target_host=idc03. /queue verdict at 02:24 +07: sole
+      blocker "idc03 host overloaded (5m load/core 2.15 > 0.7)"; every
+      other host defers on the target_host pin (tony-omen/mn01 also
+      push-guard-blocked for chaba). idc03 loadavg 7.85/8.68/8.46 on 4
+      cores (~2.0/core) — transient, auto-fires when load drops. Gen=4
+      already posted a fresh verification comment at 01:37 +07; state
+      unchanged, no new comment added (noise).
+  - file: docs/ssot/jobs/ada/2026-12-25-memory-context-loop-gen5-closeout.yml
+    what: this trail doc.
+
+verification:
+  - "idc03 timers (systemctl --user list-timers --all, 02:24 +07):
+    ada-memory-search-ledger.timer enabled, next Mon 2026-12-28 06:10
+    +07; ada-memory-digest.timer enabled, next Fri 2026-12-25 05:50
+    +07 (today — first scheduled fire under the f120475 fixed render;
+    LAST='-' on both is normal for oneshot timer services)."
+  - "CMS page live: POST :11027/v1/get ada-cms-pages/memory-search-
+    ledger-20261224 {lang:en} -> meta kind=report, path=report/memory-
+    search-ledger, title 'Memory-search ledger rollup', updated
+    2026-12-24; contentMd present, generated 2026-12-24 08:06 UTC,
+    per-instance table (tony 15 searches / 2 zero-hit / 12 degraded)."
+  - "Pipeline re-run: python3 scripts/ada/memory_search_ledger_report.py
+    --days 7 --dry-run from this worktree -> rc=0, stats identical to
+    the published page; zero-hit section lists the same 2 real misses
+    (2026-12-22 Thai-language queries, personal-tony + ideas banks —
+    R5 bench-feedback candidates, outside this card's scope)."
+  - "chaba master ssot.jobs.yml (raw.githubusercontent.com/tonezzz/chaba/
+    master/docs/ssot/infrastructure/ssot.jobs.yml, fetched 02:24 +07):
+    grep ada-memory -> many jobs but NO id ada-memory-digest and NO
+    ada-memory-search-ledger (nearest unrelated ada-memory-bank-digest
+    MEM-3002). Entries still absent."
+  - "Ledger service journal: last real run Dec 24 15:06 +07 'CMS
+    publish ok -> report/memory-search-ledger', unit finished rc=0.
+    Recurring cosmetic warning root-caused: service unit line 11
+    'Documentation=https://github.com/tonezzz/ada-voice docs/ssot/jobs/
+    ada/2026-12-24-memory-context-loop.yml' — systemd treats
+    Documentation= values as whitespace-separated URIs and the
+    relative path token is an invalid URL -> 'Invalid URL, ignoring'
+    on every daemon-reload/start. Benign; disappears when ADA-3215's
+    rendered units (no Documentation line) supersede the hand pair."
+
+remaining:
+  - "ADA-3215 owns the ssot.jobs.yml entries + render + converge —
+    queued pos 3, auto-fires when idc03 5m load/core drops <=0.7.
+    Until it merges, jobs-render-drift may flag the undeclared
+    hand-installed units — expected, carded."
+  - "After ADA-3215 lands: one verify pass (grep chaba master +
+    jobs-render-drift clean + timers still active) closes the
+    spec-gap chain; the rendered units supersede the hand pair and
+    the Documentation= warning goes away with them."
