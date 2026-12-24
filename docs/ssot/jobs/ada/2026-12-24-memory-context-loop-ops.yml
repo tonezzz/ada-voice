@@ -1,0 +1,92 @@
+# SSOT Job: memory context-loop — ops close-out (timers + registration)
+# Card: ada-memory-context-loop-spec-gap (spec-gap remainder of
+# ada-memory-context-loop). Dispatch 20261224-150128, host idc02.
+# Parent job record: docs/ssot/jobs/ada/2026-12-24-memory-context-loop.yml
+
+title: >
+  ADA-3052 ops close-out — ledger rollup timer live on idc03, digest
+  timer staged pending deploy, ssot.jobs.yml registration carded to
+  chaba (ADA-3215)
+
+context: |
+  The 20261224-141555 dispatch merged all remaining arms (R1-R6) as
+  ada-voice commit 36a07ac, but declared R1/R4 partial because the
+  daily timers needed unit install and ssot.jobs.yml lives in the chaba
+  repo. This dispatch closed what it could without a prod deploy:
+  verified the generator live, installed both unit pairs on idc03,
+  enabled the ledger rollup (its script was already deployed), and
+  carded the manifest registration.
+
+changes:
+  - file: idc03:~/.config/systemd/user/ada-memory-search-ledger.{service,timer}
+    what: |
+      INSTALLED + ENABLED 2026-12-24 ~15:06 +07 (scp from ada-voice
+      scripts/, daemon-reload, enable --now). First manual run
+      `systemctl --user start ada-memory-search-ledger.service` -> rc=0;
+      journal shows full 7d rollup (16 searches, mode mix
+      fts-first:fallback 11 / vector 6 / fts-first:confident 4, 2
+      zero-hit queries) and 'CMS publish ok ->
+      report/memory-search-ledger'. Next scheduled fire Mon
+      2026-12-28 06:10 +07. The script on idc03 is byte-identical to
+      origin/main (md5 00c6e049d81b122edb9da3b3fff61944).
+  - file: idc03:~/.config/systemd/user/ada-memory-digest.{service,timer}
+    what: |
+      INSTALLED but timer left DISABLED — scripts/ada/memory_digest.py
+      does not exist in the idc03 prod checkout yet (idc03 is 3 commits
+      behind origin/main: 36a07ac, 8721109, fc2bbe2 — all this card's
+      work). Deploy is operator-gated (deploy-ada.sh blocked for
+      dispatch sessions). Enable post-deploy:
+      `systemctl --user enable --now ada-memory-digest.timer`.
+  - file: ops-plane ada-ha-recall-summary-tony/memory-digest
+    what: |
+      REGENERATED live from the dispatch worktree on idc02
+      (MDDB_BASE_URL=http://100.102.134.91:11023/v1): '25 banks (20
+      listed, 5 whale), prime block 728 chars', doc verified via
+      /v1/get — generated_at 2026-12-24T08:07Z, kind=memory-digest.
+      --promote dry-run: 93 would-promote candidates (use_count>=10),
+      0 demoted — bounded to 20/bank/run when the timer applies.
+  - file: chaba card ADA-3215 (ssot-jobs-yml-register-ada-memory-digest-e5873b)
+    what: |
+      ssot.jobs.yml entries for both jobs drafted verbatim in the card
+      spec (dispatch:systemd, emit_run:true, on_calendar matching the
+      hand units, condition_path on the script so the digest timer can
+      be enabled pre-deploy — runs skip cleanly until the file exists).
+      ansible disposition set to jobs-units-converge.yml,
+      spec_verified stamped 2026-12-24.
+
+install: |
+  Already done on idc03 for the ledger pair. Remaining, all post-deploy:
+    1. Operator deploys ada-voice on idc03 (deploy-ada.sh — snapshots,
+       ff-merges origin/main, gates, drains, restarts).
+    2. `systemctl --user enable --now ada-memory-digest.timer`
+       (or let ADA-3215's converge install+enable the rendered units,
+       which supersede these hand-installed files — same unit names).
+    3. Spot-check one session prime for the 'Memory index' block, then
+       set ADA_MEMORY_DIGEST_PRIME=1 in
+       ~/.config/secrets/tony-ha/backend.env on idc03 and restart
+       ada-ha-tony (per-instance env files for other instances as
+       wanted). Flag stays OFF until this check per the parent spec.
+
+verification:
+  - "memory_digest.py --instance tony (worktree, idc02) -> digest
+    written, 25 banks, prime block 728 chars; /v1/get confirms fresh
+    doc on ops plane"
+  - "memory_digest.py --instance tony --promote (dry-run) -> 93
+    would-promote, 0 demoted; per-bank cap 20 applies under --apply"
+  - "idc03: systemctl --user list-timers -> ada-memory-search-ledger
+    next Mon 2026-12-28 06:10; is-enabled ledger=enabled digest=disabled"
+  - "idc03: journalctl --user -u ada-memory-search-ledger.service ->
+    CMS publish ok -> report/memory-search-ledger, service rc=0"
+  - "idc03 checkout still lacks scripts/ada/memory_digest.py (deploy
+    pending) — digest timer correctly left disabled"
+
+notes:
+  - "Deploy gate: dispatch-guard blocks deploy/promote scripts
+    ('promotion needs the operator') — idc03 deploy + flag flip are
+    operator steps, documented above and in the outcome doc."
+  - When ADA-3215 lands, rendered units carry emit_run ExecStopPost
+    (job-runs.jsonl + MDDB job-runs) and ConditionPathExists on the
+    script — strictly better than the hand units they replace.
+  - use_count still means 'surfaced'; arm-7 join keys (hit_keys on
+    tool_call events) shipped in 36a07ac. Transcript-side 'used in
+    answer' audit remains future work, not a spec blocker.
