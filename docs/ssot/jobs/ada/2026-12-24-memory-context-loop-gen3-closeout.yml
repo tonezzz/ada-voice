@@ -1,0 +1,79 @@
+# SSOT Job: memory context-loop — gen=3 spec-gap close-out (verify + queue)
+# Card: ada-memory-context-loop-spec-gap-spec-gap-spec-gap (OPS-3218).
+# Dispatch 20261224-153134, host idc02. Parent trail:
+# docs/ssot/jobs/ada/2026-12-24-memory-context-loop-ops.yml (addenda
+# 2026-12-24_1520 + _1545 by dispatch 20261224-153243).
+
+title: >
+  ADA-3052 gen=3 close-out — digest prime flag verified ENABLED in prod,
+  rollup timer + CMS page verified live, ssot.jobs.yml registration
+  (ADA-3215) un-stuck from backlog into the dispatch queue
+
+context: |
+  Gen=3 remainder carried two items: (R4) the ssot.jobs.yml manifest
+  entry for the ledger rollup, and the DONE WHEN tail 'digest primed
+  behind flag then enabled'. Between the gen=2 dispatch closing (~15:26)
+  and this session starting (15:31), Tony answered the outstanding board
+  request YES ('ff idc03 to origin/main, restart ada services, spot-check
+  prime, set ADA_MEMORY_DIGEST_PRIME=1') and answer-sweep re-queued the
+  gen=2 card — sibling dispatch 20261224-153243 executed the approved
+  apply while this session ran.
+
+changes:
+  - file: board card ssot-jobs-yml-register-ada-memory-digest-e5873b (ADA-3215)
+    what: |
+      Was column=backlog with action.status unset — specced,
+      spec_verified and ansible-stamped but never auto-armed to queued.
+      This session POST /action {do: queue} at ~15:36 +07; card now
+      action.status=queued, queue pos ~16, lane=devin,
+      target_host=idc03. Only blocker is transient idc03 load
+      (5m load/core 1.32 > 0.7); every other host defers on
+      target_host. Comment left on the card noting OPS-3218 depends on it.
+  - file: idc03:~/.config/secrets/tony-ha/backend.env
+    what: |
+      ADA_MEMORY_DIGEST_PRIME=1 appended by sibling dispatch at 15:52 +07;
+      ada-ha-tony restarted 15:52:53, /api/health 200, flag confirmed in
+      the running process environ (verified independently this session).
+  - file: idc03:~/CascadeProjects/ada-voice
+    what: |
+      ff-merged 5f092fe -> 4b46a95 by sibling (deploy-ada.sh stays
+      guard-blocked; steps replicated manually per approved wording —
+      clean tree, gates green, drain empty, services restarted).
+      scripts/ada/memory_digest.py now present; this session manually
+      triggered `systemctl --user start ada-memory-digest.service`
+      ~15:45 +07 post-merge — ran rc=0 (ConditionPathExists now passes),
+      arm-3 promote applied, digest docs regenerated. Sibling later
+      re-ran with the fixed unit + render (commit f120475, pending
+      merge) — tony prime block now 871 chars.
+
+verification:
+  - "DONE WHEN 'digest primed behind flag then enabled': VERIFIED —
+    ADA_MEMORY_DIGEST_PRIME=1 in backend.env:72 AND /proc/<ada-ha-tony
+    MainPID>/environ; service active since 15:52:53 +07, health ok;
+    ops-plane ada-ha-recall-summary-tony/memory-digest regenerated
+    2026-12-24T08:52Z with <!-- prime --> block (871 chars < 1200 cap);
+    sibling spot-check: session_prime_text emits 'Memory index' part
+    (1413-char prime) under the flag."
+  - "R4 rollup -> CMS: VERIFIED live — ada-memory-search-ledger.timer
+    enabled on idc03 (next Mon 2026-12-28 06:10 +07), first run rc=0;
+    CMS doc ada-cms-pages/memory-search-ledger-20261224 fetched via
+    /v1/get — kind=report, path=report/memory-search-ledger,
+    generated 2026-12-24 08:06 UTC. ssot.jobs.yml entries confirmed
+    ABSENT on chaba origin/master (grep memory-digest|
+    memory-search-ledger = no match) — registration pending ADA-3215."
+  - "Digest daily timer: enabled + self-armed — ConditionPathExists
+    passes post-deploy; manual service run rc=0 at 15:45 +07; next
+    scheduled fire Fri 2026-12-25 05:50 +07."
+
+remaining:
+  - "ADA-3215 (chaba dispatch, queued) writes the two ssot.jobs.yml
+    entries + renders/converges systemd/generated/idc03 units —
+    supersedes the hand-installed pair (adds emit_run job-runs +
+    condition_path). Until it runs, jobs-render-drift may flag the
+    undeclared hand units — expected, carded."
+  - "idc03 needs one more ff to origin/main after sibling branch
+    (f120475 render-budget + unit-env fixes) merges, before Fri 05:50 —
+    otherwise tomorrow's regen re-crowds the prime block (graceful,
+    today's docs already good)."
+  - "First live voice session under the flag will show the 'Memory
+    index' prime block; spot-check journal for surprises."
