@@ -37,7 +37,7 @@ from backend.conversation_memory import (
 )
 from backend import conversation_memory as _conv_mem
 from backend.instance import ada_instance_id
-from backend.realtime_provider import create_provider
+from backend.realtime_provider import GeminiLiveProvider, create_provider
 from backend import command_lane, memory_ops, voice_fx
 from backend.home_assistant import HomeAssistantClient
 from backend.tool_runner import ToolRunner
@@ -1125,6 +1125,85 @@ async def _prime_session(
         logger.warning("session prime failed: %s", exc)
 
 
+def _carry_pending_notifications(old: Any, new: Any) -> int:
+    """Move queued notify/context notes from a dying provider onto its
+    reconnect replacement — the queue lives on the provider instance, so
+    a swap without carry-over pops-and-loses it (2026-12-22 rotate storm:
+    chat_send completion notes never reached Ada). Reschedules the
+    idle-flush on the new provider when notes landed. Returns the count."""
+    pending = getattr(old, "_pending_notifications", None)
+    if not pending:
+        return 0
+    carried = len(pending)
+    new_pending = getattr(new, "_pending_notifications", None)
+    if new_pending is None:
+        logger.warning(
+            "provider swap: replacement has no notify queue — "
+            "%d pending note(s) dropped", carried)
+        pending.clear()
+        return 0
+    new_pending.extend(pending)
+    pending.clear()
+    if not getattr(new, "_flush_scheduled", False):
+        new._flush_scheduled = True
+        try:
+            new._flush_task = asyncio.get_running_loop().create_task(
+                new._flush_soon())
+        except RuntimeError:
+            new._flush_scheduled = False
+    return carried
+
+
+async def _drain_notify_parked(sess: dict[str, Any], provider: Any) -> None:
+    """Deliver /api/notify entries parked while the provider was dead or
+    mid-reconnect — urgent notifies raise on a corpse before they can
+    queue, and the reconnect gap would otherwise drop them entirely.
+    Urgent first; a mid-drain failure re-parks the remainder so nothing
+    is lost twice."""
+    parked = sess.get("notify_parked")
+    if not parked:
+        return
+    sess["notify_parked"] = []
+    ordered = sorted(parked, key=lambda e: not bool(
+        isinstance(e, dict) and e.get("urgent")))
+    for i, entry in enumerate(ordered):
+        if not isinstance(entry, dict):
+            continue
+        try:
+            await provider.notify_or_defer(
+                str(entry.get("text") or "")[:500],
+                urgent=bool(entry.get("urgent")))
+        except Exception as exc:
+            logger.warning(
+                "session=%s parked notify drain failed: %s",
+                getattr(provider, "session_id", None), exc)
+            sess["notify_parked"] = (
+                ordered[i:] + list(sess.get("notify_parked") or []))[-20:]
+            return
+
+
+def _check_client_audio_silence(session_id: str, speech_state: dict) -> None:
+    """Gemini Live kills a session after ~120s without client messages
+    (error 1008). The PWA streams PCM continuously, so a binary-frame gap
+    means the client is suspended/gone — log once per gap so journal
+    audits can tell an absent user from a provider flap. Never injects
+    audio: that would bill realtime minutes for an absent user, and
+    resumption already covers the gap."""
+    last = speech_state.get("client_audio_at")
+    if last is None:
+        return
+    silent_s = time.monotonic() - float(last)
+    if silent_s > 120.0:
+        if not speech_state.get("client_silence_logged"):
+            logger.info(
+                "session=%s client audio silent %.0fs — "
+                "Gemini 1008 inactivity expected",
+                session_id, silent_s)
+            speech_state["client_silence_logged"] = True
+    else:
+        speech_state["client_silence_logged"] = False
+
+
 _PROVIDER_CODE_PREFIX = re.compile(r"^\s*\d{3,4}\s+(?:None[.:]?\s+)?")
 
 
@@ -1632,13 +1711,32 @@ async def voice_socket(ws: WebSocket) -> None:
             logger.info("session=%s audio archive disabled: %s", session_id, exc)
 
     async def browser_to_provider() -> None:
+        # Gemini Live kills a session after ~120s without client messages
+        # (error 1008). The PWA streams PCM continuously, so a binary-frame
+        # gap means the client is suspended/gone — the receive wait is
+        # bounded so the silence check still fires when NOTHING arrives.
+        # Text providers can't 1008; skip tracking on them.
+        track_client_audio = isinstance(provider_ref[0], GeminiLiveProvider)
+        if track_client_audio:
+            speech_state["client_audio_at"] = time.monotonic()
         try:
             while True:
-                message = await ws.receive()
+                try:
+                    message = await asyncio.wait_for(
+                        ws.receive(), timeout=30.0)
+                except (asyncio.TimeoutError, TimeoutError):
+                    # asyncio.TimeoutError == TimeoutError on 3.11+; the
+                    # tuple keeps <=3.10 correct too.
+                    message = None
+                if track_client_audio:
+                    _check_client_audio_silence(session_id, speech_state)
+                if message is None:
+                    continue
                 if message["type"] == "websocket.disconnect":
                     break
                 pcm16 = message.get("bytes")
                 if pcm16:
+                    speech_state["client_audio_at"] = time.monotonic()
                     if audio_fh is not None:
                         with suppress(Exception):
                             audio_fh.write(pcm16)
@@ -1990,6 +2088,13 @@ async def voice_socket(ws: WebSocket) -> None:
                 elif event.type == "go_away":
                     return
 
+        # api_notify parks entries it couldn't deliver while the provider
+        # was still connecting — flush them now that it's live.
+        _notify_sess = _live_sessions.get(session_id)
+        if _notify_sess is not None:
+            with suppress(Exception):
+                await _drain_notify_parked(_notify_sess, provider_ref[0])
+
         try:
             while not closed.is_set():
                 speech_state["pump_alive_at"] = time.monotonic()
@@ -2055,6 +2160,20 @@ async def voice_socket(ws: WebSocket) -> None:
                         new_provider.current_speaker_ha_person = (
                             old.current_speaker_ha_person)
                         provider_ref[0] = new_provider
+                        # Queued notify/context notes live on the provider
+                        # instance — carry the dead provider's pending list
+                        # or it's popped-and-lost with it. suppress: a
+                        # failure here must not read as a reconnect
+                        # failure (the swap already happened).
+                        carried = 0
+                        with suppress(Exception):
+                            carried = _carry_pending_notifications(
+                                old, new_provider)
+                        if carried:
+                            logger.info(
+                                "session=%s carried %d pending notify "
+                                "note(s) across provider swap",
+                                session_id, carried)
                         speech_state["pump_reconnecting"] = False
                         speech_state["pump_alive_at"] = time.monotonic()
                         conversation.log_event(
@@ -2083,6 +2202,13 @@ async def voice_socket(ws: WebSocket) -> None:
                                 context_reset=True)
                         await ws.send_text(json.dumps({"type": "ready", "session": session_id}))
                         logger.info("session=%s provider reconnected (resumed=%s)", session_id, bool(handle))
+                        # Deliver notifies parked while the provider was
+                        # dead or mid-reconnect — urgent first.
+                        _notify_sess = _live_sessions.get(session_id)
+                        if _notify_sess is not None:
+                            with suppress(Exception):
+                                await _drain_notify_parked(
+                                    _notify_sess, new_provider)
                         break
                     except Exception as exc:
                         logger.warning("session=%s provider reconnect failed: %s", session_id, exc)
@@ -3215,6 +3341,11 @@ async def api_notify(request: Request) -> dict:
             result = await pref[0].notify_or_defer(text, urgent=urgent)
             logger.info("session=%s notify %s urgent=%s (%d chars)",
                         sid, result, urgent, len(text))
+            # A successful delivery proves the provider is alive — flush
+            # anything parked by an earlier failure now rather than
+            # waiting for the next reconnect (which may never come).
+            with suppress(Exception):
+                await _drain_notify_parked(sess, pref[0])
             return {"delivered": result in ("interrupted", "context"),
                     "queued": result == "queued", "session": sid}
         except Exception as exc:
@@ -3223,7 +3354,18 @@ async def api_notify(request: Request) -> dict:
                 break
             await asyncio.sleep(1)
     logger.warning("session=%s notify failed: %s", sid, last_exc)
-    return {"delivered": False, "error": str(last_exc)}
+    # Park at session level: a dead or mid-reconnect provider can't take
+    # urgent notifies (send_text_turn raises before anything queues) and
+    # the reconnect gap would drop the note entirely — chat_send's
+    # completion note never reached Ada in session 2284d9bf35's rotate
+    # storm, producing phantom-sent duplicates. provider_to_browser
+    # drains the park through notify_or_defer after each successful
+    # (re)connect, urgent first. Bounded, drop-oldest.
+    parked = sess.setdefault("notify_parked", [])
+    parked.append({"text": text, "urgent": urgent, "ts": time.time()})
+    del parked[:-20]
+    return {"delivered": False, "queued": True, "parked": True,
+            "session": sid, "error": str(last_exc)}
 
 
 @app.get("/api/chat/transcript")
