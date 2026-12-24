@@ -23,6 +23,13 @@ ConditionPathExists=/home/tony/CascadeProjects/ada-voice/scripts/ada/memory_dige
 [Service]
 Type=oneshot
 WorkingDirectory=%h/CascadeProjects/ada-voice
+# Bank collections live on the leader plane — not localhost on idc03.
+# Without this every listing/stats call hits 127.0.0.1:11023 (refused)
+# and the digest is written degraded (counts 0, empty key index).
+# Ops/CMS/logs planes already have fleet-canonical defaults in
+# backend/mddb_planes.py; only MDDB_BASE_URL needs pinning.
+Environment="MDDB_BASE_URL=http://100.102.134.91:11023/v1"
+Environment="PYTHONUNBUFFERED=1"
 ExecStart=/usr/bin/env bash -lc 'PY=.venv/bin/python; [ -x "$PY" ] || PY=python3; exec "$PY" scripts/ada/memory_digest.py --all --promote --apply'
 # ~20 banks x several instances of listings + promote writes; whale banks
 # are skipped by the stats gate but the first run can be slow.

@@ -72,6 +72,12 @@ TOP_RECENT = int(os.environ.get("ADA_DIGEST_TOP_RECENT", "5"))
 PRIME_DOCS_MAX = int(os.environ.get("ADA_DIGEST_PRIME_DOCS_MAX", "6"))
 PRIME_FACT_CHARS = int(os.environ.get("ADA_DIGEST_PRIME_FACT_CHARS", "160"))
 PRIME_BUDGET = int(os.environ.get("ADA_DIGEST_PRIME_BUDGET", "900"))
+# Char ceiling for the standing-rules section (header + fact lines).
+# Without it arm-3 auto-promote can fill every PRIME_DOCS_MAX slot with
+# ~160-char facts and starve the bank index entirely — observed live
+# 2026-12-24: six rules consumed the whole prime budget and the index
+# collapsed to its header + a truncation note.
+GUIDANCE_BUDGET = int(os.environ.get("ADA_DIGEST_GUIDANCE_BUDGET", "380"))
 PROMOTE_UC = int(os.environ.get("ADA_PRIME_PROMOTE_UC", "10"))
 PROMOTE_RECENT_DAYS = int(os.environ.get("ADA_PRIME_PROMOTE_DAYS", "7"))
 PROMOTE_MIN_UC = int(os.environ.get("ADA_PRIME_PROMOTE_MIN_UC", "3"))
@@ -290,8 +296,18 @@ def render_digest(instance: str, entries: list[dict],
                 guidance.append((_uc(d.get("meta") or {}), body))
     guidance.sort(key=lambda t: t[0], reverse=True)
     if guidance:
-        p_lines.append("Standing rules — apply directly, do not re-look-up:")
-        p_lines += [f"- {b}" for _uc_v, b in guidance[:PRIME_DOCS_MAX]]
+        # Bound the section so the bank index below always gets room.
+        # Rules past the budget stay prime:true in their banks — they
+        # just don't ride the prime block (lowest use_count drops first).
+        g_lines = ["Standing rules — apply directly, do not re-look-up:"]
+        g_used = len(g_lines[0]) + 1
+        for _uc_v, b in guidance[:PRIME_DOCS_MAX]:
+            line = f"- {b}"
+            if len(g_lines) > 1 and g_used + len(line) + 1 > GUIDANCE_BUDGET:
+                break
+            g_lines.append(line)
+            g_used += len(line) + 1
+        p_lines += g_lines
     p_lines.append(
         "Memory index — banks searchable via ada_memory_search "
         "(bank=<name>; keys are doc keys):")
@@ -356,11 +372,22 @@ def render_digest(instance: str, entries: list[dict],
         shown = {name for name, line in bank_lines
                  if line in set(p_lines)}
         omitted = [n for n, _l in bank_lines if n not in shown]
-        rollup = "- also searchable: " + ", ".join(omitted)
-        if len(rollup) > rollup_reserve:
-            keep = omitted[:4]
-            rollup = ("- also searchable: " + ", ".join(keep)
-                      + f" +{len(omitted) - len(keep)} more")
+        # Fit as many omitted names as the reserve allows before the
+        # "+N more" tail — every named bank is searchable by name, so
+        # naming beats counting when the reserve has room.
+        fitted: list[str] = []
+        for n in omitted:
+            cand = ", ".join(fitted + [n])
+            if len("- also searchable: " + cand) + 24 > rollup_reserve:
+                break
+            fitted.append(n)
+        rest = len(omitted) - len(fitted)
+        if fitted:
+            rollup = "- also searchable: " + ", ".join(fitted)
+            if rest:
+                rollup += f" +{rest} more"
+        else:
+            rollup = f"- also searchable: +{rest} more"
         p_lines.append(rollup)
     prime_block = "\n".join(p_lines)
     if len(prime_block) > PRIME_BUDGET + 200:

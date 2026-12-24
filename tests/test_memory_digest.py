@@ -92,6 +92,30 @@ class RenderTests(unittest.TestCase):
         self.assertLess(prime.index("high signal rule"),
                         prime.index("low signal rule"))
 
+    def test_guidance_budget_preserves_bank_index(self):
+        # Regression 2026-12-24: six ~160-char prime facts consumed the
+        # whole prime budget and the bank index collapsed to its header
+        # + a truncation note. The guidance section is now bounded so
+        # bank one-liners always get room.
+        long_body = "x" * 400
+        prime_docs = [
+            _doc(f"g/r{i}", uc=100 - i, prime="true", body=long_body)
+            for i in range(md.PRIME_DOCS_MAX)
+        ]
+        bank_docs = [_doc("personal/k1", uc=5, body="a fact")]
+        e1 = _entry("general", "ada-ha-bank-general", prime_docs)
+        e2 = _entry("personal", "ada-ha-bank-personal", bank_docs)
+        sigs = {e["name"]: md.bank_signals(e) for e in (e1, e2)}
+        _full, prime = md.render_digest(
+            "tony", [e1, e2], sigs, "2026-12-24T00:00:00+00:00")
+        idx = prime.index("Memory index")
+        # At least one bank one-liner must land after the index header —
+        # not just the header itself or the truncation marker.
+        after = prime[idx:]
+        self.assertIn("personal", after)
+        self.assertIn("docs", after)
+        self.assertLessEqual(len(prime), md.PRIME_BUDGET + 200)
+
 
 class PromoteTests(unittest.TestCase):
     def test_thresholds_and_caps(self):
