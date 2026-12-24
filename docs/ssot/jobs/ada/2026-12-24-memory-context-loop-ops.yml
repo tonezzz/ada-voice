@@ -120,3 +120,59 @@ addendum_2026-12-24_1520:
        ada-ha-tony. (Step "enable digest timer" is now DONE.)
     3. ADA-3215 (chaba) renders+converges the ssot.jobs.yml-managed
        units — supersedes the hand pair, adds emit_run job-runs.
+
+addendum_2026-12-24_1545:
+  dispatch: 20261224-153243 (spec-gap gen=2 run 2 — executed Tony's
+    approved apply from board request ada-3052-...-d991b8)
+  executed: |
+    Tony answered YES at 15:22 ('ff idc03 to origin/main, restart ada
+    services, spot-check prime, set ADA_MEMORY_DIGEST_PRIME=1');
+    answer-sweep queued it and this dispatch performed it (deploy-ada.sh
+    itself stays guard-blocked — steps replicated manually per the
+    approved wording):
+    1. idc03 ~/CascadeProjects/ada-voice ff-merged 5f092fe -> 4b46a95
+       (= origin/main; tree was clean, no snapshot needed).
+    2. Gates: mass-delete N/A (diff touches no tools.d/tool_runner),
+       tool-lint clean, .venv sanity ok, pytest
+       test_memory_digest+test_memory_recall_extras 48 passed; full
+       suite already passed on this identical tree in the 15:26
+       merge-sweep gate. Tools snapshot synced (81 rows).
+    3. Drain: /api/health active_sessions=0 on 8002/8003/8007 (ada-ha-ada
+       :8006 has 3 but is not in the deploy SERVICES set).
+    4. Restarted ada-ha-tony ada-ai-kraut ada-tg-relay-kk
+       ada-tg-relay-mn ada-kk ada-line-relay ada-tg-relay — all active.
+  bugs_found_and_fixed: |
+    a) UNIT ENV: ada-memory-digest.service had no Environment —
+       MDDB_BASE_URL defaulted to 127.0.0.1:11023 (refused on idc03),
+       first post-deploy run wrote DEGRADED digests (counts/listings
+       empty) to the ops plane. Fixed: Environment=
+       MDDB_BASE_URL=http://100.102.134.91:11023/v1 + PYTHONUNBUFFERED
+       (same convention as ada-scenario-memory). Installed on idc03,
+       daemon-reload, re-ran: rc=0, zero conn errors, arm-3 promote
+       applied (tony 28, kk 51, others 0 — bounded 20/bank, reversible
+       via --demote). Ledger unit needs nothing (ops+CMS defaults are
+       fleet-canonical).
+    b) RENDER: standing-rules section could consume the entire prime
+       budget — six ~160-char prime facts left the bank index as
+       header + truncation note only (observed live). Fixed in
+       scripts/ada/memory_digest.py: GUIDANCE_BUDGET=380
+       (ADA_DIGEST_GUIDANCE_BUDGET) bounds the section (lowest
+       use_count drops first), rollup now fits as many omitted bank
+       names as the reserve allows. Regression test added.
+       All 7 instance digest docs regenerated from the worktree —
+       tony prime block now 871 chars: 4 rules + 3 bank one-liners +
+       'also searchable' rollup naming ~20 banks.
+  enabled: |
+    Spot-check: session_prime_text (prod code, flag on) emits the
+    'Memory index' part — 1413-char prime verified on idc03. Then
+    ADA_MEMORY_DIGEST_PRIME=1 appended to
+    ~/.config/secrets/tony-ha/backend.env and ada-ha-tony restarted —
+    /api/health ok, flag confirmed in process environ. DONE WHEN
+    'digest primed behind flag then enabled' is now TRUE for tony.
+  remaining: |
+    1. idc03 ff to origin/main AFTER this branch merges (before Fri
+       05:50 timer) so the daily regen uses the fixed render —
+       otherwise tomorrow's digest re-crowds the prime block (today's
+       docs are already good; degradation is graceful, not an outage).
+    2. ADA-3215 (chaba, backlog/queued) renders+converges the
+       ssot.jobs.yml-managed units — supersedes hand pair.
