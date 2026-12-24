@@ -90,3 +90,33 @@ notes:
   - use_count still means 'surfaced'; arm-7 join keys (hit_keys on
     tool_call events) shipped in 36a07ac. Transcript-side 'used in
     answer' audit remains future work, not a spec blocker.
+
+addendum_2026-12-24_1520:
+  dispatch: 20261224-151638 (spec-gap gen=2 — same uncovered items,
+    auto-carded because the gen=1 outcome declared partial)
+  finding: |
+    State unchanged since the 15:01 dispatch finished — idc03 prod
+    checkout still at 5f092fe (5 commits behind origin/main, delta is
+    exactly this card chain), ADA_MEMORY_DIGEST_PRIME unset,
+    ADA-3215 still backlog. All remaining steps are operator-gated.
+  change: |
+    scripts/ada-memory-digest.service gained
+    ConditionPathExists=/home/tony/CascadeProjects/ada-voice/scripts/ada/memory_digest.py
+    (absolute path — specifier expansion in conditions is not worth
+    the silent-never-fire risk). Updated copy installed to idc03
+    ~/.config/systemd/user/, daemon-reload, and
+    `systemctl --user enable --now ada-memory-digest.timer` — the
+    timer is now ENABLED, next fire Fri 2026-12-25 05:50 +07.
+    Manual `systemctl --user start ada-memory-digest.service`
+    verified: skipped cleanly (ConditionResult=no, Result=success,
+    journal shows the unmet-condition skip), so it self-arms the
+    moment the deploy lands the script — no post-deploy enable step.
+  remaining_operator_steps: |
+    1. Deploy ada-voice on idc03 via deploy-ada.sh (delta = 36a07ac +
+       docs only).
+    2. Spot-check one session prime for the 'Memory index' block,
+       then set ADA_MEMORY_DIGEST_PRIME=1 in
+       ~/.config/secrets/tony-ha/backend.env on idc03 and restart
+       ada-ha-tony. (Step "enable digest timer" is now DONE.)
+    3. ADA-3215 (chaba) renders+converges the ssot.jobs.yml-managed
+       units — supersedes the hand pair, adds emit_run job-runs.
