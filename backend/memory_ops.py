@@ -1905,6 +1905,64 @@ def prime_skip_history() -> bool:
         "1", "true", "yes", "on")
 
 
+def _meta_int(meta: dict[str, Any], key: str) -> int:
+    try:
+        return int(_meta_first(meta, key) or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _prime_doc_rank(doc: dict[str, Any]) -> tuple[int, str]:
+    """Sort key for prime-flagged docs: use_count desc, then
+    last_verified desc — the recall-signal order, not insertion order."""
+    meta = doc.get("meta") or {}
+    return (_meta_int(meta, "use_count"),
+            str(_meta_first(meta, "last_verified") or ""))
+
+
+# --- Memory digest prime (ADA-3052 arm 2 consumer) -----------------------
+# One ops-plane doc per instance — scripts/ada/memory_digest.py refreshes
+# it daily — carries the precomputed bank index + standing rules. The
+# Live API has NO prompt caching: every injected token re-bills per turn,
+# so the prime pays for ONE ~1KB marked block instead of 4 listings + 3
+# prime-flag queries. Default OFF until the digest proves out live.
+MEMORY_DIGEST_PRIME = os.environ.get(
+    "ADA_MEMORY_DIGEST_PRIME", "0").strip().lower() in ("1", "true", "yes", "on")
+MEMORY_DIGEST_PRIME_MAX = int(
+    os.environ.get("ADA_MEMORY_DIGEST_PRIME_MAX", "1200"))
+MEMORY_DIGEST_KEY = "memory-digest"
+
+
+def _memory_digest_collection(instance: str | None) -> str:
+    inst = (str(instance).strip() if instance else "") or os.environ.get(
+        "ADA_INSTANCE_ID", "").strip() or "unknown"
+    return f"ada-ha-recall-summary-{inst}"
+
+
+async def fetch_memory_digest(
+    mddb: MddbClient, instance: str | None = None
+) -> str | None:
+    """The marked <!-- prime --> block of the daily memory-digest doc —
+    ONE get_document (~8s budget, same class as fetch_cms_catalog).
+    Returns None when the doc is absent or unparseable so callers fall
+    back to the legacy listing path."""
+    try:
+        doc = await asyncio.wait_for(
+            mddb.get_document(
+                _memory_digest_collection(instance), MEMORY_DIGEST_KEY),
+            timeout=8.0)
+    except Exception as exc:
+        logger.debug("memory digest fetch failed: %s", exc)
+        return None
+    body = str((doc or {}).get("contentMd")
+               or (doc or {}).get("content_md") or "")
+    m = re.search(
+        r"<!--\s*prime\s*-->(.*?)<!--\s*/prime\s*-->", body, re.S)
+    if m:
+        return m.group(1).strip() or None
+    return body.strip()[:MEMORY_DIGEST_PRIME_MAX] or None
+
+
 CMS_CATALOG_PRIME = os.environ.get(
     "ADA_CMS_CATALOG_PRIME", "").strip().lower() in ("1", "true", "yes")
 CMS_CATALOG_MAX = int(os.environ.get("ADA_CMS_CATALOG_MAX", "40"))
@@ -2050,7 +2108,26 @@ async def session_prime_text(
     # First session or long gap: facts still prime cold-start awareness.
     facts: list[str] = []
     rules: list[str] = []
-    if not prime_skip_history() and not (directive and (away_seconds or 0) < 3600):
+    prime_facts_ok = not prime_skip_history() and not (
+        directive and (away_seconds or 0) < 3600)
+    digest_used = False
+    if MEMORY_DIGEST_PRIME and prime_facts_ok:
+        # Arm 2 consumer: ONE ops-plane get returns the daily digest's
+        # marked prime block — the same signal the listings below
+        # compute, precomputed once instead of per session. A missing
+        # or stale doc falls back to the legacy path.
+        digest = await fetch_memory_digest(mddb, registry.instance)
+        if digest:
+            cut = digest[:MEMORY_DIGEST_PRIME_MAX]
+            nl = cut.rfind("\n")
+            if 0 < nl < len(cut):
+                cut = cut[:nl]
+            parts.append(
+                "Memory index — precomputed map of your banks; search "
+                "one with ada_memory_search (the keys are doc keys):\n"
+                + cut)
+            digest_used = True
+    if prime_facts_ok and not digest_used:
         # Opt-in facts: docs flagged prime:true surface at every session
         # start regardless of bank fill order — device-name mappings and
         # other high-traffic facts that would otherwise need a tool call.
@@ -2069,12 +2146,17 @@ async def session_prime_text(
                 docs = await mddb.search_documents(
                     collection=b.mddb_collection,
                     filter_meta={"status": ["active"], "prime": ["true"]},
-                    limit=4,
+                    limit=12,
                 )
             except Exception as exc:
                 logger.debug("prime-flag fetch failed for %r: %s", name, exc)
                 continue
-            for doc in docs or []:
+            # Listings are insertion-ordered (oldest docs first) — with
+            # auto-promoted prime flags (arm 3) that would pin the same
+            # oldest docs every session. Rank by use_count so the
+            # highest-signal facts win the capped slots.
+            docs = sorted(docs or [], key=_prime_doc_rank, reverse=True)
+            for doc in docs:
                 body = str(doc.get("contentMd") or doc.get("content_md") or "").strip()
                 key = str(doc.get("key") or "")
                 meta = doc.get("meta") or {}

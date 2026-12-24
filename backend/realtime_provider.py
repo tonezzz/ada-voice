@@ -6268,12 +6268,28 @@ class GeminiLiveProvider(RealtimeProvider):
                         # tool= is the resolved canonical; emitted= keeps
                         # the as-called name (alias or typo) for the
                         # alias-hit rollup (card ada-alias-telemetry).
+                        # ada_memory_search also records the top-3 hit
+                        # keys+ banks (ADA-3052 arm 7): the ledger row
+                        # joins on session_id+ts, this joins the same
+                        # call to the transcript — 'surfaced' vs 'used
+                        # in answer' becomes auditable.
+                        _ev_extra: dict[str, Any] = {}
+                        if str(call.name) == "ada_memory_search" \
+                                and isinstance(result, dict):
+                            _hs = result.get("hits") or []
+                            _ev_extra["hit_keys"] = [
+                                str(h.get("key")) for h in _hs[:3]
+                                if h.get("key")]
+                            _ev_extra["hit_banks"] = sorted({
+                                str(h.get("bank")) for h in _hs[:3]
+                                if h.get("bank")})
                         self.conversation.log_event(
                             "tool_call", tool=str(call.name),
                             emitted=_call_name,
                             dur_ms=int((time.monotonic() - tool_t0) * 1000),
                             ok=bool(result.get("ok", True)),
-                            result_hash=result_hash)
+                            result_hash=result_hash,
+                            **_ev_extra)
                         _ws_result = (_safe_args(result)
                                       if isinstance(result, dict)
                                       else {"value": str(result)[:500]})

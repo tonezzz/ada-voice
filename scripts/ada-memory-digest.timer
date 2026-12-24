@@ -1,0 +1,11 @@
+[Unit]
+Description=Daily refresh of Ada memory-bank digest docs (ADA-3052)
+
+[Timer]
+# Early morning, ahead of the day's sessions — the digest feeds the
+# session prime so it should be fresh before the first voice session.
+OnCalendar=*-*-* 05:50
+Persistent=true
+
+[Install]
+WantedBy=timers.target

@@ -173,6 +173,106 @@ class PrimeTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("could NOT be resumed", text)
         self.assertNotIn("Conversation just before", text)
 
+    # --- ADA-3052 arm 2: digest prime ---------------------------------
+
+    _DIGEST_BODY = (
+        "# memory-digest — tony\n\n"
+        "<!-- prime -->\n"
+        "Standing rules — apply directly, do not re-look-up:\n"
+        "- always answer in Thai\n"
+        "Memory index — banks searchable via ada_memory_search:\n"
+        "- general — 387 docs — gate-remote, flood-trucks\n"
+        "<!-- /prime -->\n\n## top facts by use_count\n")
+
+    async def _seed_digest(self, fake):
+        await fake.add_document(
+            "ada-ha-recall-summary-tony", "memory-digest", "en",
+            self._DIGEST_BODY,
+            {"kind": ["memory-digest"], "status": ["active"]})
+
+    async def test_digest_prime_injects_marked_block(self):
+        fake = FakeMddb()
+        reg = build_registry("tony")
+        bank = reg.bank("personal")
+        await fake.add_document(
+            bank.mddb_collection, "personal/gate", "en",
+            "The gate remote is on the hook.",
+            {"status": ["active"], "kind": ["fact"]})
+        await self._seed_digest(fake)
+        with patch.object(memory_ops, "MEMORY_DIGEST_PRIME", True):
+            text = await memory_ops.session_prime_text(
+                fake, reg, summary="summary text")
+        self.assertIn("Memory index", text)
+        self.assertIn("always answer in Thai", text)
+        # Digest path replaces the legacy listings — the personal fact
+        # must NOT also appear as a 'Known facts' entry.
+        self.assertNotIn("Known facts:", text)
+        self.assertNotIn("gate remote is on the hook", text)
+
+    async def test_digest_prime_falls_back_when_doc_missing(self):
+        fake = FakeMddb()
+        reg = build_registry("tony")
+        bank = reg.bank("personal")
+        await fake.add_document(
+            bank.mddb_collection, "personal/gate", "en",
+            "The gate remote is on the hook.",
+            {"status": ["active"], "kind": ["fact"]})
+        with patch.object(memory_ops, "MEMORY_DIGEST_PRIME", True):
+            text = await memory_ops.session_prime_text(
+                fake, reg, summary="summary text")
+        self.assertNotIn("Memory index", text)
+        self.assertIn("gate remote is on the hook", text)
+
+    async def test_digest_prime_flag_off_uses_legacy(self):
+        fake = FakeMddb()
+        reg = build_registry("tony")
+        await self._seed_digest(fake)
+        with patch.object(memory_ops, "MEMORY_DIGEST_PRIME", False):
+            text = await memory_ops.session_prime_text(
+                fake, reg, summary="summary text")
+        self.assertNotIn("Memory index", text)
+
+    async def test_fetch_memory_digest_markers_and_fallback(self):
+        fake = FakeMddb()
+        await self._seed_digest(fake)
+        block = await memory_ops.fetch_memory_digest(fake, "tony")
+        self.assertIn("always answer in Thai", block)
+        self.assertNotIn("<!-- prime -->", block)
+        # Unmarked doc -> raw body (still usable, capped downstream).
+        await fake.add_document(
+            "ada-ha-recall-summary-michael", "memory-digest", "en",
+            "plain digest body no markers",
+            {"kind": ["memory-digest"]})
+        block = await memory_ops.fetch_memory_digest(fake, "michael")
+        self.assertEqual(block, "plain digest body no markers")
+        # Missing doc -> None.
+        self.assertIsNone(
+            await memory_ops.fetch_memory_digest(fake, "kk"))
+
+    async def test_prime_flag_docs_ranked_by_use_count(self):
+        # Regression for the insertion-order bug: prime:true listings
+        # are oldest-first, so without the use_count sort the same
+        # oldest docs would win the capped 'Standing guidance' slots
+        # forever once auto-promote (arm 3) flags many docs.
+        fake = FakeMddb()
+        reg = build_registry("tony")
+        bank = reg.bank("personal")
+        for i, uc in enumerate((1, 2, 3, 4, 99)):
+            await fake.add_document(
+                bank.mddb_collection, f"personal/p{i}", "en",
+                f"prime fact number {i} signal-{uc}",
+                {"status": ["active"], "kind": ["fact"],
+                 "prime": ["true"], "use_count": [str(uc)]})
+        text = await memory_ops.session_prime_text(
+            fake, reg, summary="summary text")
+        self.assertIn("Standing guidance", text)
+        # Scope to the guidance section — the same docs also list under
+        # 'Known facts' (insertion-ordered, uncapped by use_count).
+        seg = text.split("Standing guidance", 1)[1].split("\n\n")[0]
+        self.assertIn("signal-99", seg)
+        # 4 slots, 5 candidates — the use_count=1 doc must lose.
+        self.assertNotIn("prime fact number 0", seg)
+
 
 class HeadlineTests(unittest.IsolatedAsyncioTestCase):
     """L0 hot-tier fetch: fresh CMS pages with a speakable summary,

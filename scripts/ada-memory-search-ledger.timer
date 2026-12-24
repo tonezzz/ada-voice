@@ -1,0 +1,11 @@
+[Unit]
+Description=Weekly refresh of the Ada memory-search ledger report
+
+[Timer]
+# Weekly — the ledger accumulates per-call rows; a 7d window refreshed
+# weekly keeps the CMS page current without daily churn.
+OnCalendar=Mon *-*-* 06:10
+Persistent=true
+
+[Install]
+WantedBy=timers.target
