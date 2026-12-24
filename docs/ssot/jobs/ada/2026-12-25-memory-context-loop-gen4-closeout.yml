@@ -1,0 +1,67 @@
+# SSOT Job: memory context-loop — gen=4 spec-gap close-out (verify-only)
+# Card: ada-memory-context-loop-spec-gap-spec-gap-spec-gap-spec-gap
+# (OPS-3225). Dispatch 20261225-013503, host idc02. Parent trail:
+# docs/ssot/jobs/ada/2026-12-24-memory-context-loop-ops.yml,
+# docs/ssot/jobs/ada/2026-12-24-memory-context-loop-gen3-closeout.yml,
+# docs/ssot/jobs/ada/2026-12-25-memory-context-loop-gen2-run1-closeout.yml.
+
+title: >
+  ADA-3052 gen=4 close-out — R4 re-verified live (ledger timer enabled,
+  CMS page fresh, report script dry-run clean); ssot.jobs.yml entries
+  still absent on chaba master, sole remaining item owned by queued
+  ADA-3215 (blocked only by transient idc03 load)
+
+context: |
+  Gen=4 remainder carried ONE item: "R4 rollup timer — ssot.jobs.yml
+  entry running memory_search_ledger_report.py -> CMS page". Gen=3
+  established the functional half is live (hand-installed
+  ada-memory-search-ledger.{service,timer} on idc03, enabled, first run
+  rc=0, CMS page report/memory-search-ledger published) and carded the
+  manifest half as ADA-3215 in the chaba repo. This session re-verified
+  end-state and confirmed nothing in the ada-voice worktree can advance
+  the chaba-side YAML edit.
+
+changes:
+  - file: board card ssot-jobs-yml-register-ada-memory-digest-e5873b (ADA-3215)
+    what: |
+      No state change needed — already action.status=queued, queue pos 3,
+      lane=devin, target_host=idc03. /queue verdict (2026-12-25 01:36
+      +07): sole blocker "idc03 host overloaded (5m load/core 1.67 >
+      0.7)"; every other host defers on target_host. Spec re-read and
+      cross-checked against the live hand-installed units — on_calendar,
+      exec lines, condition_path and timeouts all match; entries still
+      absent on chaba master (raw.githubusercontent fetch 01:42 +07).
+      Posted a verification comment so the future dispatch has current
+      state (spec context is stale: digest timer is now ENABLED and
+      fired manually rc=0 — it fires daily 05:50 +07 from today).
+  - file: docs/ssot/jobs/ada/2026-12-25-memory-context-loop-gen4-closeout.yml
+    what: this trail doc.
+
+verification:
+  - "idc03 timers (systemctl --user list-timers, 01:37 +07):
+    ada-memory-search-ledger.timer enabled, next Mon 2026-12-28 06:10
+    +07; ada-memory-digest.timer enabled, next Fri 2026-12-25 05:50
+    +07 (today)."
+  - "CMS page live: POST :11027/v1/get ada-cms-pages/memory-search-
+    ledger-20261224 {lang:en} -> kind=report, path=report/memory-search-
+    ledger, generated 2026-12-24 08:06 UTC; per-instance table shows
+    tony 15 searches / 2 zero-hit / 12 degraded, kk 3, ada 3."
+  - "Pipeline re-run: python3 scripts/ada/memory_search_ledger_report.py
+    --days 7 --dry-run from this worktree -> rc=0, identical stats,
+    zero-hit section lists the 2 real misses (2026-12-22 Thai-language
+    queries on personal-tony + ideas banks — R5 bench-feedback
+    candidates, not this card's scope)."
+  - "chaba master ssot.jobs.yml (raw.githubusercontent.com/tonezzz/chaba/
+    master/docs/ssot/infrastructure/ssot.jobs.yml, fetched 01:42 +07):
+    grep ada-memory-digest|ada-memory-search-ledger -> NO match
+    (nearest is unrelated ada-memory-bank-digest MEM-3002). No chaba
+    branch/PR carries the entries."
+
+remaining:
+  - "ADA-3215 owns the ssot.jobs.yml entries + render + converge —
+    queued pos 3, auto-fires when idc03 5m load/core drops <=0.7.
+    Until it merges, jobs-render-drift may flag the undeclared
+    hand-installed units — expected, carded."
+  - "After ADA-3215 lands: one verify pass (grep chaba master +
+    jobs-render-drift clean + timers still active) closes the
+    spec-gap chain; the rendered units supersede the hand pair."
