@@ -11,6 +11,14 @@
 [Unit]
 Description=Ada memory-bank digest -> ops-plane memory-digest docs
 Documentation=https://github.com/tonezzz/ada-voice docs/ssot/jobs/ada/2026-12-24-memory-context-loop.yml
+# The timer may be enabled before the ada-voice deploy lands
+# scripts/ada/memory_digest.py in the prod checkout — the service then
+# skips cleanly (condition not met) instead of failing daily, and starts
+# firing on its own once the file exists. Same guard render-jobs.yml
+# emits as condition_path for the ssot.jobs.yml-managed unit (ADA-3215).
+# Absolute path on purpose: a missed specifier expansion here would make
+# the condition never met and the timer silently never fire.
+ConditionPathExists=/home/tony/CascadeProjects/ada-voice/scripts/ada/memory_digest.py
 
 [Service]
 Type=oneshot
