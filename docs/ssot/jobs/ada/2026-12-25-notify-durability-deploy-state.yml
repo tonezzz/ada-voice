@@ -1,0 +1,82 @@
+# SSOT Job: notify-durability deploy-state verification (spec-gap remainder)
+# Card: ada-voice-notify-durability-across-gemin-c9a48b-spec-gap (gen=1).
+# Dispatch 20261225-015022, host idc02. Parent fix: acfcf6a via merge
+# 54555f9 (L1-L4 notify durability across Gemini provider swaps).
+
+title: >
+  Deploy remainder for ada-voice notify-durability — verified merged +
+  gates green, but prod services still run pre-fix code; deploy script
+  execution is dispatch-guard blocked, escalated to operator via board
+  request deploy-remainder-is-dispatch-guard-block-3c87f5
+
+context: |
+  The parent card's last spec item was "Deploy per repo AGENTS.md:
+  tool-lint + pytest green, then deploy-ada.sh on idc03". Earlier phases
+  declared it not-done only because the branch could not reach
+  origin/main in-session; merge-sweep has since landed acfcf6a. This
+  session verified real deploy state instead of re-running gates blind:
+
+  - origin/main = ca807ab contains acfcf6a (merge 54555f9, 2026-12-24
+    16:03 +07).
+  - idc03 ~/CascadeProjects/ada-voice checkout = 950d767 — acfcf6a IS an
+    ancestor; tree clean. The ff happened 2026-12-25 01:20:26 +07 by
+    dispatch 20261225-011856-remainder-of-ada-memory-contex, which had
+    board approval for a CHECKOUT-ONLY ff ("NOT restarted, approval
+    covered checkout ff") — the notify fix rode along but no service
+    restart was in scope.
+  - idc03 ada services last restarted 2026-12-24 15:52 +07 — BEFORE
+    acfcf6a was committed (16:01). Running processes therefore hold
+    pre-fix code even though the checkout has it. /api/health on :8002
+    answers ok:true, active_sessions:0, degraded:false.
+  - idc03 checkout is 4 commits behind origin/main — all docs-only
+    (dispatch outcomes + job trail YAMLs); no code delta.
+
+  Deploy execution itself is impossible from a dispatch session:
+  dispatch-guard-hook.py denies any command naming deploy-*.sh
+  ("promotion needs the operator") and the escape hatch needs
+  DISPATCH_GUARD_ALLOW=1 in the session env + an approved-push marker —
+  neither is available to a running session. The human-gated path
+  (deploy-preflight.timer on idc03, every ~5min) only fires for cards
+  carrying a top-level deploy:{target:...} block, which board-api admits
+  ONLY at /card create time — no door exists to add it to the parent
+  card post-hoc.
+
+changes:
+  - file: docs/ssot/jobs/ada/2026-12-25-notify-durability-deploy-state.yml
+    what: this trail doc.
+  - file: board card ada-voice-notify-durability-across-gemin-c9a48b-spec-gap
+    what: |
+      progress + state comms; raised request
+      deploy-remainder-is-dispatch-guard-block-3c87f5 (options: operator
+      runs deploy on idc03 / add deploy: block to parent card for
+      deploy-preflight / hold; suggested = operator runs it).
+
+verification:
+  - "git merge-base --is-ancestor acfcf6a HEAD on idc03 checkout -> YES;
+    reflog shows ff 4d1e8fe->950d767 at 2026-12-25 01:20:26 +07."
+  - "systemctl --user show ada-ha-tony/ada-line-relay/ada-tg-relay
+    ActiveEnterTimestamp -> 2026-12-24 15:52 +07 (pre-fix)."
+  - "tool-lint clean in dispatch worktree (origin/main ca807ab) AND on
+    idc03 checkout (68 pre-existing warnings both)."
+  - "pytest tests/ -x -q green in dispatch worktree on origin/main
+    ca807ab (staging .venv): 2240 passed, 8 skipped, 33 subtests,
+    220s. Same suite on idc03's own checkout+venv: 2248 passed, 33
+    subtests, 243s — the deploy gates will not abort."
+  - "installed deploy script on idc03 ~/.local/bin/deploy-ada.sh dated
+    2026-12-01; canonical scripts/deploy-ada.sh last changed 656851d
+    2026-11-27 -> installed copy post-dates last canonical change, drift
+    unlikely; script self-checks and refuses loudly if wrong."
+
+remaining:
+  - "Operator action (request deploy-remainder-is-dispatch-guard-block-
+    3c87f5): run the deploy script on idc03 — it ff-merges origin/main
+    (docs-only delta), re-runs tool-lint+pytest gates, drains live /ws
+    (ADA_DRAIN_S=45s), restarts ada-ha-tony ada-ai-kraut
+    ada-tg-relay-kk ada-tg-relay-mn ada-kk ada-line-relay ada-tg-relay,
+    verifies is-active. Alternative: hand-add deploy:{target:
+    ada-voice-prod} to the parent card YAML on the idc03 served checkout
+    so deploy-preflight raises its approve gate."
+  - "Post-deploy verify: journal shows 'carried N pending notify note(s)
+    across provider swap' / 'context rotate — closing provider' /
+    'resumption handle updated' / 'client audio silent …s' lines; a
+    notify during a flap returns parked:true and lands after reconnect."
