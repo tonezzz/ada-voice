@@ -1,0 +1,64 @@
+# SSOT Job: memory context-loop — gen=2 run=1 close-out (verify + approved ff)
+# Card: ada-memory-context-loop-spec-gap-spec-gap.
+# Dispatch 20261225-011856, host idc02. Parent trail:
+# docs/ssot/jobs/ada/2026-12-24-memory-context-loop-ops.yml and
+# docs/ssot/jobs/ada/2026-12-24-memory-context-loop-gen3-closeout.yml.
+
+title: >
+  ADA-3052 gen=2 run=1 — executed Tony-approved idc03 ff to origin/main
+  (f120475 render fix), regenerated all 7 digest docs rc=0, re-verified
+  timers + flag + CMS rollup page
+
+context: |
+  This card was re-dispatched after the gen=3 close-out. State check
+  found every spec item already landed EXCEPT one pending approved
+  action: board request ada-3052-enablement-is-done-digest-prime-43271a
+  was answered YES at 2026-12-24 15:56 ("ff idc03 checkout to
+  origin/main after merge, before Fri 05:50") but the ff had not been
+  executed — idc03 sat at 4d1e8fe, one merge behind the f120475
+  GUIDANCE_BUDGET render fix, so the 05:50 +07 daily timer run would
+  have regenerated degraded (index-starved) digest docs.
+
+changes:
+  - file: idc03:~/CascadeProjects/ada-voice
+    what: |
+      git fetch + merge --ff-only origin/main: 4d1e8fe -> 950d767
+      (= origin/main). Tree was clean; no snapshot needed. Delta =
+      f120475 (digest render budget + unit env pin), acfcf6a
+      (notify-durability voice fix — dormant until next service
+      restart, not restarted by this ff), docs/outcome files.
+      Approved wording covered the checkout ff only; no service
+      restart performed.
+  - file: idc03 ops-plane ada-ha-recall-summary-<instance>/memory-digest
+    what: |
+      `systemctl --user start ada-memory-digest.service` at 01:20 +07 —
+      rc=0, all 7 instances written with the FIXED render: tony 26
+      banks / 862-char prime block (4 standing rules + bank index +
+      rollup), ada-dev/tony-dev 875, kk 753, kk-dev 726, michael 697,
+      dev 163. Promote pass: 0 applied / 0 demoted (idempotent —
+      yesterday's promotions already in place). Today's scheduled
+      05:50 +07 fire will now regenerate identical-shape docs.
+
+verification:
+  - "idc03 checkout: git log --oneline -1 -> 950d767 = origin/main;
+    scripts/ada/memory_digest.py has GUIDANCE_BUDGET (L80, env
+    ADA_DIGEST_GUIDANCE_BUDGET default 380); scripts/ada-memory-digest.
+    service has Environment=MDDB_BASE_URL=http://100.102.134.91:11023/v1."
+  - "Digest doc: ops plane POST :11025/v1/get ada-ha-recall-summary-
+    tony/memory-digest -> meta.generated_at 2026-12-24T18:20:33Z,
+    <!-- prime --> block 864 chars with Standing rules + Memory index
+    (per-bank counts, top keys, 'also searchable' rollup)."
+  - "Flag: ADA_MEMORY_DIGEST_PRIME=1 in /proc/<ada-ha-tony MainPID>/
+    environ; ada-ha-tony active; /api/health ok."
+  - "Timers: ada-memory-digest.timer next Fri 2026-12-25 05:50 +07;
+    ada-memory-search-ledger.timer next Mon 2026-12-28 06:10 +07 —
+    both enabled."
+  - "Rollup page: CMS :11027/v1/get ada-cms-pages/memory-search-ledger-
+    20261224 -> kind=report, path=report/memory-search-ledger."
+
+remaining:
+  - "ADA-3215 (chaba repo, queued target_host=idc03) still owns the
+    ssot.jobs.yml manifest entries + rendered-unit converge — the only
+    uncovered spec item left; repo boundary, cannot land from ada-voice."
+  - "acfcf6a notify-durability fix is on disk but dormant until the
+    next ada service restart — routine deploy picks it up."
