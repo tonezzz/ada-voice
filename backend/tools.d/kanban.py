@@ -1536,8 +1536,33 @@ async def _respond(runner: Any, args: dict[str, Any]) -> dict[str, Any]:
                     "board-api limitation, not something you did wrong"}
 
 
+# Client-error signatures — the call was wrong, not the board. Tagged
+# error_type="UsageError" so the storm breaker never counts them
+# (tool_runner/common.py _BREAKER_SKIP_ERROR_TYPES; incident
+# 2026-12-25: two hallucinated args opened the circuit and Ada declared
+# the board down during a healthy period). Anything unmatched stays
+# untyped and still counts — real board outages must keep tripping it.
+_USAGE_ERROR_RE = re.compile(
+    r"unknown action|no card\b|\brequired\b|"
+    r"outside\b.{0,60}\bauthority\b|only backlog->doing|"
+    r"\bstale\b|session owner's", re.I)
+
+
 async def run(runner: Any, confirmed: Any = None,
               confirm_token: Any = None, **args: Any) -> dict[str, Any]:
+    res = await _run(runner, confirmed=confirmed,
+                     confirm_token=confirm_token, **args)
+    if (isinstance(res, dict) and res.get("ok") is False
+            and not res.get("error_type")
+            and (res.get("stale") or _USAGE_ERROR_RE.search(
+                str(res.get("error") or "")))):
+        res = dict(res)
+        res["error_type"] = "UsageError"
+    return res
+
+
+async def _run(runner: Any, confirmed: Any = None,
+               confirm_token: Any = None, **args: Any) -> dict[str, Any]:
     action = str(args.get("action") or "list").strip().lower()
     action = _ACTION_SYNONYMS.get(action, action)
     ctx = getattr(runner, "context", None)

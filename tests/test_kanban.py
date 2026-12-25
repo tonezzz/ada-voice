@@ -1592,3 +1592,49 @@ class TriageTest(unittest.IsolatedAsyncioTestCase):
                                    action="triage_choice", choice="stop")
         self.assertFalse(out2["ok"])
         self.assertIn("owner", out2["error"])
+
+
+class UsageErrorTaggingTest(unittest.IsolatedAsyncioTestCase):
+    """run() tags client/usage failures error_type="UsageError" so the
+    storm breaker never counts them (incident 2026-12-25: two bad args
+    opened the circuit and Ada declared a healthy board down).
+    Transport/server failures stay untyped and still count."""
+
+    async def test_unknown_action_tagged_usage(self):
+        out = await board.run(_runner(), action="bogus-action")
+        self.assertFalse(out["ok"])
+        self.assertEqual(out["error_type"], "UsageError")
+
+    async def test_missing_required_arg_tagged_usage(self):
+        out = await board.run(_runner(), action="comment", id="c1")
+        self.assertFalse(out["ok"])
+        self.assertEqual(out["error_type"], "UsageError")
+
+    async def test_no_such_card_tagged_usage(self):
+        client = FakeClient({"/cards": FakeResp(
+            200, {"cards": [{"id": "real-card", "column": "backlog"}]})})
+        with patch.object(board.httpx, "AsyncClient", return_value=client):
+            out = await board.run(_runner(), action="read", id="nope")
+        self.assertFalse(out["ok"])
+        self.assertEqual(out["error_type"], "UsageError")
+
+    async def test_stale_result_tagged_usage(self):
+        client = FakeClient({
+            "/cards": FakeResp(200, {"cards": [{
+                "id": "c1", "column": "backlog", "updated": "2026-12-25",
+                "comms": []}]})})
+        with patch.object(board.httpx, "AsyncClient", return_value=client):
+            out = await board.run(
+                _runner(), action="comment", id="c1", text="hi",
+                expected_updated="1999-01-01")
+        # stale or posted — either way a client-flow result, never an
+        # outage class; when stale the wrapper must tag it.
+        if out.get("stale"):
+            self.assertEqual(out["error_type"], "UsageError")
+
+    async def test_unreachable_board_stays_untyped(self):
+        client = FakeClient(fail=httpx.ConnectError("refused"))
+        with patch.object(board.httpx, "AsyncClient", return_value=client):
+            out = await board.run(_runner(), action="list")
+        self.assertFalse(out["ok"])
+        self.assertNotIn("error_type", out)

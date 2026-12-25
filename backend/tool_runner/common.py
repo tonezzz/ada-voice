@@ -412,6 +412,20 @@ TOOL_BREAKER_OPEN_S = float(os.environ.get("ADA_TOOL_BREAKER_OPEN_S", "300"))
 # answers them) never count toward the breaker.
 _BREAKER_ARG_ERRORS = {"ValueError", "KeyError", "TypeError", "AttributeError"}
 
+# Dict-declared usage errors — the tool answered, the CALL was wrong
+# (unknown action, no such card, missing/invalid args, authority
+# denial). Same class as arg typos: model errors that fail identically
+# on retry, never an outage. Tools opt in with error_type="UsageError"
+# (kanban.run tags its client-error results; incident 2026-12-25 — two
+# hallucinated kanban args opened the circuit and Ada declared the
+# whole board down while board-api was returning 200s).
+_BREAKER_SKIP_ERROR_TYPES = frozenset({"UsageError"})
+
+# Confirm-gate denials carry their own retry instruction (confirmed=true
+# / confirm_token / a minted cfm- token) — the gate working, not an
+# outage, regardless of which class the dict lands in.
+_CONFIRM_RETRY_MARKERS = ("confirmed=true", "confirm_token", "cfm-")
+
 # Fallback error-class buckets for failures that carry no exception
 # type (bare {"error": ...} dicts). First match wins.
 _BREAKER_TEXT_CLASSES = (
@@ -443,11 +457,9 @@ def _storm_error_class(outcome: Any) -> str | None:
         msg = str(outcome.get("error") or outcome.get("err") or "")
     else:
         return None
-    if cls in _BREAKER_ARG_ERRORS:
+    if cls in _BREAKER_ARG_ERRORS or cls in _BREAKER_SKIP_ERROR_TYPES:
         return None
-    if cls == "PermissionError" and (
-            "confirmed=true" in msg or "confirm_token" in msg
-            or "cfm-" in msg):
+    if any(m in msg for m in _CONFIRM_RETRY_MARKERS):
         return None
     if cls:
         return cls

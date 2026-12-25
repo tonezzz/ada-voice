@@ -4539,6 +4539,44 @@ class StormBreakerTests(unittest.IsolatedAsyncioTestCase):
                      **_PAGE_META})
         self.assertEqual(self.runner._storm_open, {})
 
+    async def test_usage_error_dicts_never_trip(self):
+        # 2026-12-25 incident: two hallucinated kanban args (unknown
+        # action, no-such-card) tripped the breaker and Ada declared the
+        # board down while board-api was healthy. Tools tag client
+        # errors error_type="UsageError" — model errors, not outages.
+        calls = self._stub_gev(value={
+            "ok": False, "error": "no card 'bogus-id' on the board",
+            "error_type": "UsageError"})
+        for _ in range(3):
+            out = await self._gev()
+            self.assertFalse(out.get("circuit_open"), out)
+        self.assertEqual(calls["n"], 3)
+
+    async def test_confirm_gate_dict_denials_never_trip(self):
+        # Confirm-gate denials in dict form (not PermissionError)
+        # carry the retry instruction — exempt regardless of class.
+        calls = self._stub_gev(value={
+            "ok": False,
+            "error": "devin requires confirmation — replay with "
+                     "confirm_token='cfm-abc123'"})
+        for _ in range(3):
+            out = await self._gev()
+            self.assertFalse(out.get("circuit_open"), out)
+        self.assertEqual(calls["n"], 3)
+
+    async def test_untyped_server_error_dicts_still_trip(self):
+        # Conservative direction: an untyped ok:false dict with no
+        # usage signature (e.g. board 5xx surfaced as plain error)
+        # still counts toward the breaker.
+        calls = self._stub_gev(value={
+            "ok": False, "error": "the board returned HTTP 500"})
+        await self._gev()
+        await self._gev()
+        out = await self._gev()
+        self.assertTrue(out.get("circuit_open"))
+        self.assertEqual(out["error_class"], "error")
+        self.assertEqual(calls["n"], 2)
+
     async def test_calendar_auth_error_shape_trips(self):
         # The journal case: the unconfigured calendar raises inside the
         # method — twice lands the synthesized outage result.
