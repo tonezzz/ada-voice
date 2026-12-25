@@ -301,7 +301,8 @@ _CARD_ACTION_KEYS = frozenset({
 _KNOWN_REPOS = ("chaba", "ada-voice", "sunsynk-card")
 # absorb ada_board_write's action vocabulary (the alias passes the old
 # names through untouched)
-_ACTION_SYNONYMS = {"create": "file", "new": "file"}
+_ACTION_SYNONYMS = {"create": "file", "new": "file",
+                     "triage_menu": "triage"}
 
 
 def _card_id(args: dict[str, Any]) -> str | None:
@@ -822,13 +823,31 @@ async def _triage_choice(runner: Any, ctx: Any, args: dict[str, Any],
         cards = _cards_only((data or {}).get("cards"))
         candidates = {str(c.get("id")): c
                       for c in _triage_candidates(cards)}
-        if choice == "stop":
+        if choice == "stop" or re.sub(r"[^a-z]", "", choice.lower()
+                                      ).startswith("stop"):
             return {"ok": True, "operation": "triage_choice",
                     "choice": choice, "stopped": True,
                     "next_safe_action": "triage session over — take "
                                         "no board action unless Tony "
                                         "asks"}
         op, _, cid = choice.partition(":")
+        if op not in ("queue", "skip", "ask", "read") or not cid:
+            # Loose resolution (card ada-triage-flow-forgiving-verbs):
+            # the model often answers with a bare verb ("queue",
+            # "skip it", "read the card") instead of the exact
+            # <op>:<cid> menu id. Triage state is deterministic — the
+            # active card IS the top candidate a fresh triage would
+            # serve — so a bare verb can resolve against it (or
+            # against an explicit id arg naming a live candidate).
+            norm = re.sub(r"[^a-z]", "", choice.lower())
+            loose = next((o for o in ("queue", "skip", "ask", "read")
+                          if norm.startswith(o)), None)
+            if loose is not None:
+                cid2 = str(args.get("id") or "")
+                if cid2 not in candidates:
+                    cid2 = next(iter(candidates), "")
+                if cid2:
+                    op, cid = loose, cid2
         card = candidates.get(cid)
         if op not in ("queue", "skip", "ask", "read") or card is None:
             fresh = await _triage(ctx)

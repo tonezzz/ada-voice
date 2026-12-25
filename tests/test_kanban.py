@@ -1458,6 +1458,71 @@ class TriageTest(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(out["ok"])
         self.assertTrue(out["stale"])
         self.assertEqual(out["next"]["card"]["id"], "b1")
+
+    async def test_triage_choice_bare_verb_resolves_active_card(self):
+        # card ada-triage-flow-forgiving-verbs — the model often answers
+        # with "skip" / "queue it" instead of the exact <op>:<cid> id;
+        # the active card is deterministic (top candidate).
+        client = self._client()
+        with patch.object(board.httpx, "AsyncClient", return_value=client):
+            out = await board.run(_runner(), action="triage_choice",
+                                  choice="skip")
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["skipped"], "b1")
+        self.assertEqual(out["next"]["card"]["id"], "b2")
+
+    async def test_triage_choice_natural_phrase_resolves(self):
+        client = self._client()
+        with patch.object(board.httpx, "AsyncClient", return_value=client):
+            out = await board.run(_runner(), action="triage_choice",
+                                  choice="skip this one")
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["skipped"], "b1")
+
+    async def test_triage_choice_loose_queue_runs_queue_path(self):
+        client = self._client()
+        with patch.object(board.httpx, "AsyncClient", return_value=client):
+            out = await board.run(_runner(), action="triage_choice",
+                                  choice="queue it")
+        self.assertTrue(out["ok"], out)
+        posts = client.posts("/action")
+        self.assertEqual(len(posts), 1)
+        self.assertEqual(posts[0]["json"], {"id": "b1", "do": "queue"})
+
+    async def test_triage_choice_loose_verb_with_explicit_id(self):
+        client = self._client()
+        with patch.object(board.httpx, "AsyncClient", return_value=client):
+            out = await board.run(_runner(), action="triage_choice",
+                                  choice="skip", id="b2")
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["skipped"], "b2")
+
+    async def test_triage_choice_stop_phrasing_ends_session(self):
+        client = self._client()
+        with patch.object(board.httpx, "AsyncClient", return_value=client):
+            out = await board.run(_runner(), action="triage_choice",
+                                  choice="stop triage")
+        self.assertTrue(out["ok"], out)
+        self.assertTrue(out["stopped"])
+
+    async def test_triage_menu_synonym_starts_triage(self):
+        client = self._client()
+        with patch.object(board.httpx, "AsyncClient", return_value=client):
+            out = await board.run(_runner(), action="triage_menu")
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["operation"], "triage")
+        self.assertEqual(out["card"]["id"], "b1")
+
+    async def test_triage_choice_exact_stale_still_refused(self):
+        # exact <op>:<cid> form must NOT loose-resolve — a stale or
+        # hallucinated id is still refused with a fresh menu
+        client = self._client()
+        with patch.object(board.httpx, "AsyncClient", return_value=client):
+            out = await board.run(_runner(), action="triage_choice",
+                                  choice="queue:no-such-card")
+        self.assertFalse(out["ok"])
+        self.assertTrue(out["stale"])
+        self.assertEqual(client.posts("/action"), [])
         self.assertEqual(client.posts("/comment"), [])
 
     async def test_triage_choice_skip_on_non_candidate_is_stale(self):
