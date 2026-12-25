@@ -1480,12 +1480,24 @@ class TriageTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(out["skipped"], "b1")
 
     async def test_triage_choice_loose_queue_runs_queue_path(self):
+        # b1 is priority:high — the real queue confirm gate must fire
+        # even through the loose path (gate integrity), then execute
+        # when confirmed.
         client = self._client()
         with patch.object(board.httpx, "AsyncClient", return_value=client):
             out = await board.run(_runner(), action="triage_choice",
                                   choice="queue it")
-        self.assertTrue(out["ok"], out)
-        posts = client.posts("/action")
+        self.assertFalse(out["ok"])
+        self.assertTrue(out.get("needs_confirm")
+                        or out.get("queue", {}).get("needs_confirm"))
+        self.assertEqual(client.posts("/action"), [])
+            # confirmed replay executes against the same active card
+        client2 = self._client()
+        with patch.object(board.httpx, "AsyncClient", return_value=client2):
+            out2 = await board.run(_runner(), action="triage_choice",
+                                   choice="queue it", confirmed=True)
+        self.assertTrue(out2["ok"], out2)
+        posts = client2.posts("/action")
         self.assertEqual(len(posts), 1)
         self.assertEqual(posts[0]["json"], {"id": "b1", "do": "queue"})
 
