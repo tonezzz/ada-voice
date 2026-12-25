@@ -1,0 +1,118 @@
+# SSOT Job: zombie-session idle reaper for /ws (card ada-voice-zombie-session-reaper-kill-ws-f21998)
+# Dispatch 20261225-193316 on con01. Incident verified 2026-12-25 on
+# ada-ha-ada: sessions e5f114d911 + 47802e7762 stayed 'connected' with
+# zero live audio while the deferred-notify path spammed
+# "send_client_content' on NoneType" every ~15s for hours — only a
+# service restart cleared them.
+
+title: >
+  Idle-session reaper — /ws sessions silent in BOTH directions for
+  ADA_SESSION_IDLE_REAP_S (default 900, 0 disables) are closed 1001 so
+  normal teardown runs; armed/pending states (fresh pending_at, turn
+  open, response active, tools in flight, fresh/parked notify) are
+  never reaped. Text-only lanes exempt.
+
+context: |
+  The observed zombies were Gemini Live voice sessions whose provider
+  was a corpse (_session None / upstream dead) while the ws stayed
+  open: stall_watchdog's upstream_dead() can't see _session=None
+  (returns False — no ws to inspect), is_stalled() needs a recent user
+  turn, and the deferred-notify queue kept retrying send_client_content
+  against the dead provider forever. The reaper keys on the two
+  directions the corpse lacks: inbound client frames and provider
+  events.
+
+  Design decisions worth remembering:
+  - Activity stamps are monotonic and per-direction:
+    speech_state.client_frame_at (ANY inbound ws message — PCM bytes or
+    text control, stamped in browser_to_provider) and
+    speech_state.provider_event_at (ANY provider event, stamped in
+    pump()). The PWA streams PCM continuously while its page is alive,
+    so a client-frame gap means suspended/gone — the reaper therefore
+    only fires on genuinely half-dead sessions, never on a user who is
+    present but silent (she still streams mic frames).
+  - Armed-state guards are recency- or flag-based, NOT queue-presence:
+    a _pending_notifications queue stuck on a corpse must NOT pin the
+    session forever (that IS the zombie). notify_or_defer/
+    queue_context_note now stamp provider._notify_queued_at; the
+    blocker treats a queue younger than the window as "notify in
+    flight" and lets older stuck queues age out with the corpse.
+    _carry_pending_notifications restamps on provider swap.
+  - pump_reconnecting is deliberately NOT a blocker: a session whose
+    provider is dead AND client silent for the full window is strictly
+    more corpse than the observed zombies; killing it costs nothing —
+    the client's own reconnect builds a fresh session on return.
+  - _text_only sessions (?mode=text, telegram/tg/line/web channels)
+    are exempt at the spawn site: they hold no billed Live session,
+    tg/line relays already self-close idle sessions client-side
+    (TELEGRAM_IDLE_SESSION_S=600, LINE_IDLE_SESSION_S=600), and an
+    always-open boards webchat tab would otherwise reconnect+reprime
+    (MDDB session_prime_text) every window forever.
+  - ws.close(code=1001) after a bounded (2s) session_reaped text frame —
+    half-dead ws can stall send_text (the /api/notify lesson); the
+    close must not wait on it. closed.set() then runs the standard
+    finally: task cancel, provider.close(), audio/speaker teardown,
+    conversation persist + session-end marker.
+
+changes:
+  - file: pwa_server.py
+    what: |
+      SESSION_IDLE_REAP_S env (default 900, 0 disables) +
+      _SESSION_REAPER_TICK_S poll cadence; speech_state gains
+      client_frame_at/provider_event_at stamps; _idle_reap_blocker()
+      armed-state guard; _session_idle_reaper() task spawned per
+      non-text session; _carry_pending_notifications restamps
+      _notify_queued_at on swap.
+  - file: backend/realtime_provider.py
+    what: |
+      _notify_queued_at monotonic stamp — init 0.0, set in
+      notify_or_defer (non-urgent queue path) and queue_context_note.
+  - file: tests/test_session_idle_reaper.py
+    what: |
+      16 tests — spec trio (idle->close 1001 + session_reaped event +
+      client frame; recent PCM survives; pending-turn survives) plus
+      stale-pending reap, provider-activity reset, all blocker guards,
+      disabled=0, hung-send bounded close.
+  - file: .env.example
+    what: ADA_SESSION_IDLE_REAP_S documented.
+
+verification: |
+  - python3 -m py_compile clean on all touched files.
+  - scripts/tool-lint.py: clean (68 pre-existing warnings).
+  - pytest tests/test_session_idle_reaper.py: 16 passed.
+  - pytest tests/test_notify_durability.py tests/test_text_lane_routing.py
+    tests/test_dead_turn.py + reaper: 57 passed.
+  - Attempt 1 (con01, bare venv): full suite in progress at commit time;
+    one unrelated order-dependent flake observed (test_command_lane
+    ProbeTests corpus row — passes in isolation, untouched code path).
+  - Attempt 2 (tony-dell, repo .venv py3.14): FULL SUITE GREEN —
+    2275 passed, 5 skipped, 33 subtests in 267s, re-run after git-am
+    onto origin/main c5b6c39c.
+
+deploy: |
+  Deploy per repo AGENTS.md is operator-gated: dispatch-guard blocks
+  deploy-ada.sh and git push for dispatch sessions. Attempt 1
+  (20261225-193316, con01) produced the patch attached to the card but
+  died to a provider rate-limit before close-out; attempt 2
+  (20261226-023750, tony-dell) re-applied it via git am onto origin/main
+  c5b6c39c as commit 440e6375 on branch
+  dispatch/25691226-023750-problem-half-dead-ws-sessions- in the
+  ada-voice-wt worktree (inside the chaba dispatch worktree; the branch
+  ref persists in ~/CascadeProjects/ada-voice even if the worktree is
+  reaped). Gates re-verified on tony-dell's real .venv: tool-lint clean,
+  reaper 16/16, notify-durability+text-lane+dead-turn+reaper 57/57,
+  full suite green. Deploy rides the next ada-voice-prod deploy gate
+  (OPS-3326 pattern) or operator run of scripts/deploy-ada.sh idc03.
+
+lessons:
+  - "upstream_dead() returns False when provider._session is None — a
+    provider that never connected or already dropped its session is
+    invisible to the stall watchdog's zombie path; the idle reaper
+    covers that shape via bidirectional silence instead."
+  - "Blocking the reaper on 'pending_notifications non-empty' would
+    make zombies unkillable — the stuck queue IS the symptom. Recency
+    stamps (_notify_queued_at) distinguish in-flight from corpse."
+  - "con01 has no ada-voice .venv — a minimal venv (httpx pyyaml pillow
+    numpy websockets + pytest pytest-asyncio) plus tests/dep_stubs is
+    enough to run pwa_server-touching tests; heavy deps (torch etc.)
+    aren't needed for collection."

@@ -3603,6 +3603,11 @@ class GeminiLiveProvider(RealtimeProvider):
         # swallow the current turn (2026-09-28: notify mid-task made Ada
         # "stop responding" — the injected turn was absorbed silently).
         self._pending_notifications: list[str] = []
+        # Monotonic stamp of the last enqueue — the session idle reaper
+        # (pwa_server._idle_reap_blocker) treats a FRESH queued note as
+        # "notify in flight" but lets a stale stuck queue age out with
+        # the corpse it belongs to.
+        self._notify_queued_at = 0.0
         self._flush_scheduled = False
         self._flush_task: asyncio.Task | None = None
         self.usage_input_tokens = 0
@@ -5510,6 +5515,7 @@ class GeminiLiveProvider(RealtimeProvider):
         # even before audio starts (tool-call phase). If no turn is open,
         # a short timer flushes; otherwise the next turn boundary drains.
         self._pending_notifications.append(framed)
+        self._notify_queued_at = time.monotonic()
         if not self._flush_scheduled:
             self._flush_scheduled = True
             try:
@@ -5542,6 +5548,7 @@ class GeminiLiveProvider(RealtimeProvider):
         reply triggered). Used for cross-channel mirror notes that must
         never interrupt or be answered."""
         self._pending_notifications.append(text)
+        self._notify_queued_at = time.monotonic()
         if not self._flush_scheduled:
             self._flush_scheduled = True
             try:
