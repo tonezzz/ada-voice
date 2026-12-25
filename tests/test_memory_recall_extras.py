@@ -273,6 +273,30 @@ class PrimeTests(unittest.IsolatedAsyncioTestCase):
         # 4 slots, 5 candidates — the use_count=1 doc must lose.
         self.assertNotIn("prime fact number 0", seg)
 
+    async def test_context_reset_silent_never_demands_speech(self):
+        # Provider-reconnect prime rides send_context_prime
+        # (turn_complete=False) — the directive must be context-only or a
+        # silent send still leaves "acknowledge it aloud" in context and
+        # she greets unprompted on the next ambient turn.
+        text = memory_ops.reconnect_directive(
+            0.0, "User: is the coffee plug on\nAda: it is on",
+            context_reset=True, silent=True)
+        self.assertIn("could NOT be resumed", text)
+        self.assertIn("do not speak", text)
+        self.assertNotIn("aloud", text)
+        self.assertIn("coffee plug", text)
+        fake = FakeMddb()
+        reg = build_registry("tony")
+        prime = await memory_ops.session_prime_text(
+            fake, reg,
+            summary="Some old session summary",
+            away_seconds=0.0,
+            last_tail="User: is the coffee plug on\nAda: it is on",
+            context_reset=True,
+            silent=True,
+        )
+        self.assertIn("do not speak", prime)
+
 
 class HeadlineTests(unittest.IsolatedAsyncioTestCase):
     """L0 hot-tier fetch: fresh CMS pages with a speakable summary,

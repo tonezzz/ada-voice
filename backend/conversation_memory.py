@@ -1161,7 +1161,13 @@ class ConversationMemory:
             except Exception:
                 bank = None
             if bank is None or not bank.writable:
-                bank = registry.bank("personal")  # safest: per-instance
+                # Lanes with zero configured banks (e.g. ada-ha-ada)
+                # raise KeyError here — skip the candidate instead of
+                # crashing the whole summary update.
+                try:
+                    bank = registry.bank("personal")  # safest: per-instance
+                except Exception:
+                    continue
             # Sensitive content must never land in a shared bank — reroute
             # to the session speaker's personal bank (drafts in shared banks
             # surface to everyone who can read the bank).
@@ -1169,7 +1175,10 @@ class ConversationMemory:
                     and _SENSITIVE_MEMORY_RE.search(
                         str(cand.get("text") or "")
                         + " " + str(cand.get("subject") or ""))):
-                bank = registry.bank(personal_bank_name)
+                try:
+                    bank = registry.bank(personal_bank_name)
+                except Exception:
+                    continue
             kind = str(cand.get("kind") or "note")
             if kind not in bank.kinds:
                 kind = "note"

@@ -192,7 +192,8 @@ def _format_away(away_seconds: float) -> str:
 
 
 def reconnect_directive(away_seconds: float | None, last_tail: str = "",
-                        context_reset: bool = False) -> str | None:
+                        context_reset: bool = False,
+                        silent: bool = False) -> str | None:
     """Session note telling the model how to greet a returning user, or
     None for a first-ever session (no prior disconnect on record).
 
@@ -202,17 +203,30 @@ def reconnect_directive(away_seconds: float | None, last_tail: str = "",
     reset aloud instead of quietly continuing on partial context (the
     23:19 ICT 2026-10-13 kk incident — stream ended 1000, resumed=False,
     she contradicted the coffee-plug answer without ever flagging the
-    reset)."""
+    reset). silent=True delivers the same note as context only — she
+    must NOT proactively speak; the reset is flagged only if it affects
+    an answer or the user asks (the phantom-turn fix)."""
     if context_reset:
-        note = (
-            "Session note: your model connection just reset and could NOT "
-            "be resumed — the previous context is gone and only the "
-            "transcript tail below survived; the last exchange may be "
-            "incomplete. Acknowledge it aloud in one clause (the "
-            "connection hiccupped, the last moment may be missing), then "
-            "pick the conversation back up from the tail — do not "
-            "contradict what it shows."
-        )
+        if silent:
+            note = (
+                "Session note (context only — do not speak unless the "
+                "user asks or it changes your answer): your model "
+                "connection just reset and could NOT be resumed — the "
+                "previous context is gone and only the transcript tail "
+                "below survived; the last exchange may be incomplete. "
+                "Treat the tail as possibly truncated and do not "
+                "contradict it."
+            )
+        else:
+            note = (
+                "Session note: your model connection just reset and could NOT "
+                "be resumed — the previous context is gone and only the "
+                "transcript tail below survived; the last exchange may be "
+                "incomplete. Acknowledge it aloud in one clause (the "
+                "connection hiccupped, the last moment may be missing), then "
+                "pick the conversation back up from the tail — do not "
+                "contradict what it shows."
+            )
         if last_tail.strip():
             note += ("\nConversation just before the reset:\n"
                      + last_tail.strip())
@@ -228,11 +242,20 @@ def reconnect_directive(away_seconds: float | None, last_tail: str = "",
         " If the user's first message is a new request, answer that directly"
         " — previous topics only if they ask.")
     if tier == AWAY_TIER_RESUME:
-        note = (
-            f"Session note: the user's connection dropped {gap} ago — this is "
-            "the same conversation resuming, not a new one. Greet them very "
-            "briefly and pick up right where you left off." + _current_first
-        )
+        if silent:
+            note = (
+                f"Session note (context only — do not greet "
+                f"proactively): the user's connection dropped {gap} ago "
+                "— this is the same conversation resuming, not a new "
+                "one. Pick up right where you left off when they next "
+                "speak." + _current_first
+            )
+        else:
+            note = (
+                f"Session note: the user's connection dropped {gap} ago — this is "
+                "the same conversation resuming, not a new one. Greet them very "
+                "briefly and pick up right where you left off." + _current_first
+            )
         if last_tail.strip():
             note += (
                 "\nConversation just before the disconnect:\n"
@@ -2008,18 +2031,23 @@ async def session_prime_text(
     person_entity: str | None = None,
     channel_context: str = "",
     context_reset: bool = False,
+    silent: bool = False,
 ) -> str | None:
     """Build the session-start context injection: the rolling recent-sessions
     summary plus a few facts from the personal/general banks, so Ada starts
     aware of general info instead of blank. When away_seconds is set, a
     reconnect directive is prepended so the greeting matches how long the
-    user was gone. Returns None when there is nothing worth injecting."""
+    user was gone. Returns None when there is nothing worth injecting.
+    silent=True marks the provider-reconnect prime: the directive is
+    phrased as context-only so a silent send (send_context_prime) never
+    demands speech."""
     if os.environ.get("ADA_SESSION_PRIME", "1") in ("0", "false", "no"):
         return None
     parts: list[str] = []
     anon_note: str | None = None
     directive = reconnect_directive(
-        away_seconds, last_tail, context_reset=context_reset)
+        away_seconds, last_tail, context_reset=context_reset,
+        silent=silent)
     if directive:
         parts.append(directive)
     # Short reconnect (<1h): skip the recent-sessions summary too — like

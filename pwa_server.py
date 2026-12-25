@@ -1067,14 +1067,21 @@ async def _prime_session_task(
         reconnect = await asyncio.wait_for(_reconnect_context(ws), timeout=6.0)
     except Exception:
         reconnect = None
+    # Short-gap reconnects (<15min, AWAY_TIER_RESUME) prime silently —
+    # same conversation, no greeting owed; a socket flap must not make
+    # her speak unprompted. Longer gaps keep the turn prime so the
+    # welcome-back greeting still lands.
+    silent = bool(
+        reconnect and reconnect[0] is not None and reconnect[0] < 900)
     await _prime_session(provider, reconnect=reconnect,
-                         conversation=conversation)
+                         conversation=conversation, silent=silent)
 
 
 async def _prime_session(
     provider: Any, reconnect: tuple[float | None, str] | None = None,
     conversation: ConversationMemory | None = None,
     context_reset: bool = False,
+    silent: bool = False,
 ) -> None:
     """Inject session-start context (recent-sessions summary + top personal/
     general memories) so Ada starts aware of general info instead of blank.
@@ -1104,6 +1111,7 @@ async def _prime_session(
             person_entity=tool_runner.policy_identity(),
             channel_context=channel_ctx,
             context_reset=context_reset,
+            silent=silent,
         )
         if text:
             t0 = time.monotonic()
@@ -1113,8 +1121,11 @@ async def _prime_session(
             # ~19k-token static prefix just to elicit the greeting
             # (card live-voice-burn-context-replay). Trade-off: no
             # proactive greeting; the prime's greet directive lands in
-            # context for the user's first turn.
-            if os.environ.get("ADA_PRIME_AS_CONTEXT", "0").lower() in (
+            # context for the user's first turn. silent=True (provider
+            # reconnect prime) forces the same silent path so a mid-
+            # conversation context reset never makes her speak
+            # unprompted.
+            if silent or os.environ.get("ADA_PRIME_AS_CONTEXT", "0").lower() in (
                     "1", "true", "yes", "on"):
                 await provider.send_context_prime(text)
             else:
@@ -2199,7 +2210,8 @@ async def voice_socket(ws: WebSocket) -> None:
                                 new_provider,
                                 reconnect=(0.0, tail),
                                 conversation=conversation,
-                                context_reset=True)
+                                context_reset=True,
+                                silent=True)
                         await ws.send_text(json.dumps({"type": "ready", "session": session_id}))
                         logger.info("session=%s provider reconnected (resumed=%s)", session_id, bool(handle))
                         # Deliver notifies parked while the provider was
