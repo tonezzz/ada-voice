@@ -1,0 +1,93 @@
+# SSOT Job: notify-durability deploy-state re-verification (spec-gap gen=1, run=2)
+# Card: ada-voice-notify-durability-across-gemin-c9a48b-spec-gap.
+# Dispatch 20261225-102840 on idc02. Parent fix: acfcf6a via merge
+# 54555f9 (L1-L4 notify durability across Gemini provider swaps).
+# Supersedes/extends 2026-12-25-notify-durability-deploy-state.yml —
+# ~9h later, partial manual deploy observed; deploy-ada.sh still
+# has not run.
+
+title: >
+  Deploy remainder re-check — gates re-verified green, idc03 checkout at
+  origin/main c92da94, but deploy-ada.sh has still not run; 2 of 7
+  units restarted onto fixed code (manual), ada-ai-kraut is the only
+  pwa_server unit still on pre-fix code. Escalated via board request.
+
+context: |
+  The card's single uncovered item is "Deploy per repo AGENTS.md:
+  tool-lint + pytest green, then deploy-ada.sh on idc03". Between the
+  previous verification (dispatch 20261225-015022, ~01:55) and this one
+  (~10:30), the board request
+  deploy-remainder-is-dispatch-guard-block-3c87f5 was ANSWERED by Tony
+  at 07:36: "Operator runs the deploy script on idc03 now". The card
+  was re-queued at 08:19 and this dispatch claimed it at 10:27.
+
+  Real state on idc03 at ~10:30 +07:
+
+  - Checkout ~/CascadeProjects/ada-voice = c92da94 = origin/main HEAD,
+    clean. Reflog: ff to 950d767 at 01:20 (older dispatch, checkout-only
+    approval), ff to c92da94 at 08:11:18 — 5s after Tony's own commit
+    c92da94 (fix(prime): silent context for reconnect primes, authored
+    by Tony 08:11:13). acfcf6a has been in this checkout since 01:20.
+  - Unit restart times vs. code loaded (python binds at process start;
+    checkout carried acfcf6a from 01:20 onward):
+      ada-ha-tony      uvicorn :8002  restarted 10:23 today -> FIXED code
+      ada-kk           uvicorn :8007  restarted 08:18 today -> FIXED code
+      ada-ai-kraut     uvicorn :8003  restarted 2026-12-24 15:53 -> OLD
+      ada-tg-relay-kk  tg_relay        restarted 2026-12-24 15:53 -> OLD
+      ada-tg-relay-mn  tg_relay        restarted 2026-12-24 15:53 -> OLD
+      ada-line-relay   line_relay      restarted 2026-12-24 15:52 -> OLD
+      ada-tg-relay     tg_relay        restarted 2026-12-24 15:52 -> OLD
+  - deploy-ada.sh has NOT executed: no "[deploy]" lines in the user
+  journal since 07:00, and a script run restarts all 7 units in one
+  systemctl call (timestamps would cluster) — observed restarts are
+  2h apart and single-unit, i.e. manual/other-work restarts.
+  - Code-surface analysis: backend/tg_relay.py and backend/line_relay.py
+  import only httpx/websockets — they bridge Telegram/LINE to the
+  pwa_server instances and do NOT run realtime_provider/pwa_server
+  notify paths. The notify-durability fix (pwa_server.py +
+  backend/realtime_provider.py) therefore only affects the uvicorn
+  units: ada-ha-tony, ada-ai-kraut, ada-kk. Of those, ONLY
+  ada-ai-kraut still runs pre-fix code.
+  - /api/health on :8002/:8003/:8007 all ok:true, active_sessions:0,
+  degraded:false — drain precondition trivially satisfied right now.
+  - New-code journal lines (resumption handle / context rotate /
+  client audio silent / carried pending notify) not yet observed on
+  ada-ha-tony — they fire only on the specific events; no session has
+  exercised them since the 10:23 restart.
+
+changes:
+  - file: docs/ssot/jobs/ada/2026-12-25-notify-durability-deploy-state-r2.yml
+    what: this trail doc.
+  - file: board card ada-voice-notify-durability-across-gemin-c9a48b-spec-gap
+    what: |
+      progress comms with the per-unit state table; raised request
+      <id below> — deploy-ada.sh still unexecuted ~3h after the
+      operator-runs answer; options: operator runs script / dispatch
+      authorized to systemctl-restart the stragglers / hold.
+
+verification:
+  - "tool-lint: python3 scripts/tool-lint.py -> clean (68 pre-existing
+    warnings) in this worktree at origin/main c92da94."
+  - "pytest: /home/tony/CascadeProjects/ada-voice/.venv/bin/python -m
+    pytest tests/ -x -q -> 2241 passed, 8 skipped, 33 subtests, 243s."
+  - "idc03 checkout git log -1 -> c92da94; git status clean; reflog ff
+    950d767->c92da94 at 08:11:18."
+  - "systemctl --user show <unit> ActiveEnterTimestamp per unit —
+    table above; git merge-base confirms acfcf6a ancestor of c92da94."
+  - "backend/tg_relay.py + backend/line_relay.py import scan: no
+    realtime_provider/pwa_server/notify references — relays unaffected
+    by this fix."
+
+remaining:
+  - "Deploy execution, operator-reserved (answered request
+    deploy-remainder-is-dispatch-guard-block-3c87f5, 07:36). Minimal
+    completion for THIS fix: restart ada-ai-kraut (only pwa_server unit
+    still on pre-fix code); deploy-ada.sh would additionally restart
+    the 4 relay units for fleet parity. Full script also re-runs the
+    (already-green) gates and drains /ws sessions — all 3 pwa ports
+    currently report active_sessions:0."
+  - "Post-deploy verify (unchanged): journal lines 'carried N pending
+    notify note(s) across provider swap', 'context rotate — closing
+    provider', 'resumption handle updated resumable=', 'client audio
+    silent …s — Gemini 1008 inactivity expected'; /api/notify during a
+    flap returns parked:true and lands after reconnect, urgent first."
