@@ -1,0 +1,63 @@
+# SSOT Job: transient-connection retry + drive data-size paging
+# Card: fix-data-size-and-connection-errors-caus-6c9d3c (chaba kanban,
+# ref OPS-3105). Dispatch 20261226-033535. Repo: ada-voice.
+
+title: Tool-failure plumbing — retry transport blips, page oversized Drive text
+subtitle: Google Drive + media control no longer die on one refused
+  connection or an unpageable oversized file
+
+planning:
+  goal: |
+    Tony reported repeated tool failures (Google Drive, media control)
+    from "data size or connection" errors that persisted across model
+    retries. Two root causes fixed in ada-voice:
+    1. Every backend call was single-shot — one refused/reset/timed-out
+       connection to doc-archive, the vcast relay, or Home Assistant
+       failed the whole tool call and fed the per-session storm
+       breaker, which then declared an outage the retry could not
+       clear.
+    2. drive get on a long text file returned the full inline text;
+       past ADA_TOOL_RESULT_MAX_CHARS the result degraded to "result
+       too large — ask for a specific section" with no way to ask for
+       one, so every retry failed identically. Files the service marks
+       too_large (>256KB) returned no text at all.
+  decisions: |
+    - Retry scope is transport-only. doc_archive_client.urlopen_retry
+      retries URLError/TimeoutError/socket/http.client/OSError plus
+      HTTP 502/503/504 (the service's upstream-Drive failure mapping);
+      HTTPError 4xx and other statuses raise immediately. HA
+      HomeAssistantClient._retry wraps httpx.TransportError only —
+      raise_for_status stays outside, so 4xx/5xx never retry.
+      Backoff 0.4s/1.2s, attempts env-tunable
+      (DOC_ARCHIVE_RETRY_ATTEMPTS / ADA_HA_RETRY_ATTEMPTS, default 3).
+    - Retried calls are idempotent or dedup-guarded: HA actuation verbs
+      (turn_on/media_play/…) and reads; doc-archive reads, PUT
+      drive/file (content replace), media-token mints, picker calls.
+      POST /v1/archive can retry on transport loss — the service's
+      slug check answers 409 on a double-apply, surfaced as an honest
+      RuntimeError, not silent duplication.
+    - drive get gains offset/max_chars windowing over the inline text
+      (markers text_total_chars/text_offset/text_returned_chars/
+      text_truncated). Files flagged too_large with no inline text are
+      fetched whole via the already-established media-token +
+      /v1/drive/media/{id} endpoints and windowed client-side — no new
+      service paths. Schema + tool_guide updated so the model knows to
+      page with offset+=max_chars.
+    - _vcast_api (the cast/media relay on tony-dell :3010) routes
+      through the same urlopen_retry — cast_to_screen/cctv_wall media
+       calls get the identical blip tolerance.
+
+verification:
+  - python3 -m pytest tests/test_transient_retry.py — 13 tests:
+    retry-then-success, give-up-at-max, 404-no-retry, 502-retry,
+    drive_get window markers, too_large media-endpoint paging,
+    media_player/set_power/get_state transport retry, HTTP-status
+    no-retry.
+  - tests/test_tool_runner.py drive_get alias expectation updated for
+    the new kwargs; full tests/ suite run at dispatch.
+  - scripts/tool-lint.py clean.
+
+rollback: |
+  Revert the dispatch branch — all changes are additive (new optional
+  params default to old behavior; retries only engage on exceptions
+  that previously propagated).

@@ -14,10 +14,13 @@ Env:
 """
 import asyncio
 import base64
+import http.client
 import io
 import json
 import logging
 import os
+import socket
+import time
 import urllib.error
 import urllib.request
 from typing import Any, Optional
@@ -35,19 +38,60 @@ DOC_PRINT_QUEUE = os.environ.get("DOC_PRINT_QUEUE", "HP_DeskJet_2700")
 
 # ---------------------------------------------------------------- REST helpers
 
+# Transient-failure retry (card fix-data-size-and-connection-errors): a
+# single refused/reset/timed-out connection to the doc-archive service or
+# an upstream Drive 502/503/504 used to fail the whole tool call and trip
+# the session storm breaker — the model then narrated an outage that a
+# sub-second retry would have absorbed. Retried: transport-level errors
+# (the request provably never completed — URLError/TimeoutError/socket/
+# http.client errors; HTTPError is a URLError subclass and is excluded)
+# plus 502/503/504, which the service emits when its own upstream Drive
+# call failed. HTTPError 4xx/other 5xx and semantic errors raise
+# immediately — they fail identically on retry.
+_RETRY_ATTEMPTS = int(os.environ.get("DOC_ARCHIVE_RETRY_ATTEMPTS", "3"))
+_RETRY_BACKOFF_S = (0.4, 1.2)
+_RETRYABLE_STATUS = frozenset({502, 503, 504})
+
+
+def _transient_http(exc: urllib.error.HTTPError) -> bool:
+    return exc.code in _RETRYABLE_STATUS
+
+
+def urlopen_retry(req: urllib.request.Request,
+                   timeout: float) -> Any:
+    """urlopen with bounded retry on transient transport/5xx failures."""
+    last: Exception | None = None
+    for attempt in range(max(1, _RETRY_ATTEMPTS)):
+        try:
+            return urllib.request.urlopen(req, timeout=timeout)
+        except urllib.error.HTTPError as exc:
+            last = exc
+            if not _transient_http(exc) or attempt + 1 >= _RETRY_ATTEMPTS:
+                raise
+        except (urllib.error.URLError, TimeoutError, socket.timeout,
+                ConnectionError, http.client.HTTPException, OSError) as exc:
+            last = exc
+            if attempt + 1 >= _RETRY_ATTEMPTS:
+                raise
+        if attempt + 1 < _RETRY_ATTEMPTS:
+            time.sleep(_RETRY_BACKOFF_S[
+                min(attempt, len(_RETRY_BACKOFF_S) - 1)])
+    raise last if last is not None else RuntimeError("unreachable")
+
+
 def _post(url: str, payload: dict, timeout: float = 20.0,
           headers: dict | None = None) -> Any:
     req = urllib.request.Request(
         url, data=json.dumps(payload).encode(),
         headers={"Content-Type": "application/json", **(headers or {})},
         method="POST")
-    return json.loads(urllib.request.urlopen(req, timeout=timeout).read())
+    return json.loads(urlopen_retry(req, timeout).read())
 
 
 def _get(url: str, timeout: float = 30.0,
          headers: dict | None = None) -> bytes:
     req = urllib.request.Request(url, headers=headers or {})
-    return urllib.request.urlopen(req, timeout=timeout).read()
+    return urlopen_retry(req, timeout).read()
 
 
 def _api_headers() -> dict:
@@ -222,9 +266,37 @@ async def drive_search(query: str, mime: str | None = None,
     return await asyncio.to_thread(_run)
 
 
-async def drive_get(file_id: str) -> dict[str, Any]:
+def _window_text(out: dict[str, Any], offset: int,
+                 max_chars: int) -> dict[str, Any]:
+    """Slice out['text'] to [offset, offset+max_chars) and stamp paging
+    markers. max_chars<=0 returns the whole text with markers still set
+    so the caller knows the true size. Non-text payloads pass through."""
+    text = out.get("text")
+    if not isinstance(text, str):
+        return out
+    total = len(text)
+    start = max(0, int(offset or 0))
+    end = (min(total, start + int(max_chars))
+           if max_chars and int(max_chars) > 0 else total)
+    window = text[start:end]
+    out["text"] = window
+    out["text_total_chars"] = total
+    out["text_offset"] = start
+    out["text_returned_chars"] = len(window)
+    out["text_truncated"] = end < total or start > 0
+    return out
+
+
+async def drive_get(file_id: str, offset: int = 0,
+                    max_chars: int = 0) -> dict[str, Any]:
     """File metadata + inline text (text/google-docs) or media_url
-    (binary) — see the service's /v1/drive/file/{id}."""
+    (binary) — see the service's /v1/drive/file/{id}.
+
+    offset/max_chars window the inline `text` so an oversized file pages
+    instead of dead-ending on the result cap. Files the service marks
+    too_large (text over its byte cap, no inline text) are fetched whole
+    through the minted media endpoint and windowed here — same
+    established endpoints, no new paths."""
     def _run() -> dict[str, Any]:
         try:
             return json.loads(_get(
@@ -234,6 +306,26 @@ async def drive_get(file_id: str) -> dict[str, Any]:
             raise RuntimeError(
                 f"drive get failed: HTTP {exc.code} "
                 f"{exc.read().decode(errors='replace')[:200]}") from exc
+    out = await asyncio.to_thread(_run)
+    if isinstance(out.get("text"), str):
+        return _window_text(out, offset, max_chars)
+    if out.get("too_large") and (offset or max_chars):
+        blob = await _drive_media_bytes(file_id)
+        text = blob.decode("utf-8", errors="replace")
+        out = dict(out)
+        out.pop("too_large", None)
+        out["text"] = text
+        out["exported_as"] = out.get("exported_as") or "media-bytes"
+        return _window_text(out, offset, max_chars)
+    return out
+
+
+async def _drive_media_bytes(file_id: str) -> bytes:
+    """Full file bytes via the minted media URL (token auth, no headers)."""
+    def _run() -> bytes:
+        tok = _post(f"{DOC_ARCHIVE_URL}/v1/drive/media-token",
+                    {"file_id": file_id}, headers=_api_headers())
+        return _get(DOC_ARCHIVE_URL + tok["url"], timeout=120.0)
     return await asyncio.to_thread(_run)
 
 
@@ -258,7 +350,7 @@ def _put(url: str, payload: dict, timeout: float = 30.0,
         url, data=json.dumps(payload).encode(),
         headers={"Content-Type": "application/json", **(headers or {})},
         method="PUT")
-    return json.loads(urllib.request.urlopen(req, timeout=timeout).read())
+    return json.loads(urlopen_retry(req, timeout).read())
 
 
 async def drive_media_url(file_id: str) -> str:

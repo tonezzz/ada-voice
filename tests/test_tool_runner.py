@@ -1315,7 +1315,7 @@ class DocsDriveMergeAliasTests(unittest.IsolatedAsyncioTestCase):
                    new=AsyncMock(return_value={"id": "f1"})) as m:
             out = await self.runner.execute("drive_get", {"file_id": "f1"})
         self.assertEqual(out["id"], "f1")
-        m.assert_awaited_once_with("f1")
+        m.assert_awaited_once_with("f1", offset=0, max_chars=0)
 
     async def test_drive_update_alias_keeps_confirm_gate(self):
         with self.assertRaises(PermissionError):

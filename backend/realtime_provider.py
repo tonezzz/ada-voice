@@ -2837,6 +2837,14 @@ def _builtin_declarations() -> list[dict[str, Any]]:
                         "type": "string",
                         "description": "get/show/update: Drive file id from a search.",
                     },
+                    "offset": {
+                        "type": "number",
+                        "description": "get: char offset into the file's text (default 0) — page a long file.",
+                    },
+                    "max_chars": {
+                        "type": "number",
+                        "description": "get: max chars of text to return from offset (0 = all). Use with text_total_chars/text_truncated to page.",
+                    },
                     "content": {
                         "type": "string",
                         "description": "update: the complete new file content (replaces, not appends).",
