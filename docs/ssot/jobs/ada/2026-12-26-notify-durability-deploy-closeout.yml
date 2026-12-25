@@ -1,0 +1,71 @@
+# SSOT Job: notify-durability deploy close-out (spec-gap gen=1, run=4)
+# Card: ada-voice-notify-durability-across-gemin-c9a48b-spec-gap.
+# Dispatch 20261226-000708 on tony-omen. Parent fix: acfcf6a via merge
+# 54555f9 (L1-L4 notify durability across Gemini provider swaps).
+# Supersedes 2026-12-25-notify-durability-deploy-state-r3.yml — the
+# deploy it routed through OPS-3326 has now EXECUTED and verified.
+
+title: >
+  Deploy remainder CLOSE-OUT — the uncovered spec item "deploy-ada.sh
+  on idc03" was satisfied 2026-12-25 19:23-19:30 +07 when
+  deploy-preflight ran the canonical deploy script for gate card
+  ada-voice-prod-deploy-gate-c9a48b (OPS-3326): deploy_rc=0,
+  verify.ok=true, all 7 units restarted, idc03 checkout == origin/main
+  tip 6bddca1. This run only re-verified state; nothing was deployed
+  or changed by this dispatch.
+
+context: |
+  Run=4 (~00:10 +07 2026-12-26) re-verified the post-deploy state:
+
+  - idc03 ~/CascadeProjects/ada-voice: HEAD = 6bddca1c5d15 == origin/main
+    tip, tree clean. Diff 155c6039..6bddca1 is docs-only (run=verification
+    outcome + merge), so deployed code == current tip code. acfcf6a
+    (notify-durability L1-L4) confirmed ancestor of origin/main.
+  - Unit ActiveEnterTimestamps (all 2026-12-25 +07, post-deploy):
+    ada-ha-tony 19:29:30, ada-ai-kraut 19:30:05, ada-tg-relay-kk 19:30:35,
+    ada-tg-relay-mn 19:30:05, ada-kk 19:30:35, ada-line-relay 19:29:30,
+    ada-tg-relay 19:29:30. All is-active=active. The 19:29-19:30 cohort
+    supersedes the 19:01-19:02 cohort (a first deploy ran earlier the
+    same evening; the 19:23 preflight run redeployed after the docs
+    merge landed at 19:09-19:10).
+  - deploy-preflight.service journal 19:23:08 -> 19:30:48: "ada-voice-
+    prod-deploy-gate-c9a48b: deploy deployed"; service rc=0, ~7.7min
+    wall / 2min CPU — consistent with the script's own pre-flight
+    gates (mass-delete warn, tool-lint, pytest -x -q) + /ws drain
+    (ADA_DRAIN_S) + 7-unit restart + /api/health verify. deploy-ada.sh
+    aborts before any restart on gate failure, so rc=0 => gates green.
+  - Gate card ada-voice-prod-deploy-gate-c9a48b: column=done,
+    action.status=done verified, deploy={target:ada-voice-prod,
+    status:deployed, deployed_at:2026-12-25 19:30, deploy_rc:0,
+    verify:{ok:true,status:200}}.
+  - /api/health :8002 -> ok:true, degraded:false, active_sessions:0.
+  - tool-lint re-run in this worktree (HEAD == origin/main): clean,
+    74 declared / cap 116 / 68 warnings. pytest not re-run: zero code
+    delta since last green suite (2259p/5s/33sub on 155c6039, and the
+    deploy's own pytest gate passed rc=0 at ~19:25-19:30).
+  - No L4 observability lines in journals since 19:30 — expected: they
+    only fire on resumption-handle change / context rotate / notify
+    carry-over / >120s client silence; ~4.5h with 0 active sessions is
+    not evidence against the deploy (code identity is proven by git
+    ancestry + restart timestamps).
+
+changes:
+  - file: docs/ssot/jobs/ada/2026-12-26-notify-durability-deploy-closeout.yml
+    what: this trail doc.
+  - file: dispatch-outcome-20261226-000708-remainder-of-ada-voice-notify-.md
+    what: run=4 outcome doc with spec_coverage (deploy item -> done).
+  - file: board card ada-voice-notify-durability-across-gemin-c9a48b-spec-gap
+    what: progress + final comms; no requests raised (nothing blocked).
+
+verification: |
+  Reproduce any time:
+    ssh idc03 'cd ~/CascadeProjects/ada-voice && git log --oneline -1'
+      -> 6bddca1 (== origin/main tip)
+    ssh idc03 'systemctl --user show <unit> -p ActiveEnterTimestamp --value'
+      -> all 7 units 2026-12-25 19:29-19:30 +07
+    ssh idc03 'curl -s http://127.0.0.1:8002/api/health'
+      -> ok:true
+    board GET /cards id=ada-voice-prod-deploy-gate-c9a48b
+      -> deploy.status=deployed, deploy_rc=0, verify.ok=true
+
+remaining: []
