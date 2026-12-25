@@ -1,0 +1,95 @@
+# SSOT Job: notify-durability deploy-state re-verification (spec-gap gen=1, run=3)
+# Card: ada-voice-notify-durability-across-gemin-c9a48b-spec-gap.
+# Dispatch 20261225-111604 on idc02. Parent fix: acfcf6a via merge
+# 54555f9 (L1-L4 notify durability across Gemini provider swaps).
+# Supersedes/extends 2026-12-25-notify-durability-deploy-state-r2.yml —
+# ~45min later: second operator-runs answer (10:42) also unexecuted;
+# deploy routed through the designed deploy-preflight gate instead
+# (new card ada-voice-prod-deploy-gate-c9a48b / OPS-3326).
+
+title: >
+  Deploy remainder re-check (run=3) — gates green again on origin/main
+  95204b1; deploy script still unexecuted ~45min after Tony's second
+  "operator runs it" answer; filed OPS-3326 carrying deploy:
+  {target: ada-voice-prod} so deploy-preflight raises the approve gate.
+
+context: |
+  The card's single uncovered item is "Deploy per repo AGENTS.md:
+  tool-lint + pytest green, then deploy-ada.sh on idc03". Timeline since
+  run=2 (~10:30):
+
+  - 10:35 run=2 comms + request deploy-script-still-has-not-run-on-
+    idc03-d25c64 (operator-run vs dispatch-restart vs hold).
+  - 10:42 Tony answered: "Operator runs the deploy script on idc03 now
+    (full gates+drain+restart of all 7 units)".
+  - 11:16 this dispatch claimed. State at ~11:20 +07:
+    * idc03 checkout ~/CascadeProjects/ada-voice = c92da94, clean
+      (origin/main has since moved to 95204b1 — docs-only merge of the
+      run=2 outcome; deploy script ff-merges anyway).
+    * Unit ActiveEnterTimestamps UNCHANGED since run=2: ada-ha-tony
+      10:23 (fixed code), ada-kk 08:18 (fixed code), ada-ai-kraut
+      2026-12-24 15:53 (PRE-FIX — only pwa_server unit still vulnerable),
+      4 relay units 2026-12-24 15:52-53 (unaffected code-wise).
+    * No deploy execution evidence: no [deploy] journal lines, no
+      deploy/pytest process on idc03, last Tony ssh session to idc03
+      was 10:14-10:15 — BEFORE his 10:42 answer.
+    * /api/health :8002/:8003 ok sessions=0; :8007 sessions=1.
+    * NEW: fixed-code journal line observed — uvicorn[3941676] (:8007
+      ada-kk) logged 'session=05c877390c resumption handle updated
+      resumable=True' at 11:17:50 — first live sighting of the L4
+      observability line; confirms new code is loaded and exercising
+      the new paths.
+
+  Decision: rather than burn another spec-gap run re-asking the same
+  question, filed card ada-voice-prod-deploy-gate-c9a48b (OPS-3326)
+  with deploy: {target: ada-voice-prod} at create time (the only door
+  board-api admits it — /card-set refuses deploy:). Its dispatch is
+  verification-only; when it reaches review deploy-preflight.py
+  (idc03, ~5min cadence) raises request deploy-<cid> approve/hold/
+  abort and on approve runs the canonical deploy script itself with
+  full gates+drain+restart+/api/health verify (OPS-1116 contract,
+  DEPLOY_TARGETS['ada-voice-prod'] -> idc03 ~/.local/bin deploy script).
+  Tony's action becomes one board click instead of an SSH session.
+
+changes:
+  - file: docs/ssot/jobs/ada/2026-12-25-notify-durability-deploy-state-r3.yml
+    what: this trail doc.
+  - file: board card ada-voice-prod-deploy-gate-c9a48b (OPS-3326)
+    what: |
+      new dispatch card, queued (lane=free_lane executor=devin),
+      deploy.target=ada-voice-prod stamped, spec_verified=2026-12-25,
+      ansible=na. Verification-only spec; deploy execution owned by
+      deploy-preflight post-approval.
+  - file: board card ada-voice-notify-durability-across-gemin-c9a48b-spec-gap
+    what: progress comms with per-unit state + gate-card pointer.
+
+verification:
+  - "tool-lint: python3 scripts/tool-lint.py -> clean (68 pre-existing
+    warnings) in this worktree at origin/main 95204b1."
+  - "pytest: /home/tony/CascadeProjects/ada-voice/.venv/bin/python -m
+    pytest tests/ -x -q -> 2241 passed, 8 skipped, 33 subtests,
+    282s — third consecutive green on unchanged code."
+  - "idc03 checkout git log -1 -> c92da94 clean; systemctl
+    ActiveEnterTimestamp per unit — table in context; acfcf6a ancestor
+    of c92da94 (verified run=2, unchanged)."
+  - "deploy-preflight.py source read on idc03: decide() requires
+    column review|done + action.status=done + deploy.target in
+    DEPLOY_TARGETS; merge_sha is evidence-only (? acceptable);
+    approve -> run_deploy() -> verify_surface() -> deployed|failed.
+    /card create admits deploy:{target,note}; /card-set does not."
+  - "OPS-3326 card GET: deploy={target:ada-voice-prod}, action
+    queued executor=devin — gate contract fields intact post-create."
+
+remaining:
+  - "OPS-3326 dispatch runs (verification-only, ~minutes) -> review ->
+    deploy-preflight raises deploy-ada-voice-prod-deploy-gate-c9a48b
+    request -> Tony approves -> canonical deploy script runs on idc03
+    (gates+drain+7-unit restart+health verify). OR Tony runs the
+    script himself first — either lane satisfies the spec item; the
+    next spec-gap sweep verifies whichever landed."
+  - "Post-deploy verify (unchanged): journal lines 'carried N pending
+    notify note(s) across provider swap', 'context rotate — closing
+    provider', 'resumption handle updated resumable=' (already seen
+    once on :8007), 'client audio silent …s — Gemini 1008 inactivity
+    expected'; /api/notify during a flap returns parked:true and lands
+    after reconnect, urgent first."
