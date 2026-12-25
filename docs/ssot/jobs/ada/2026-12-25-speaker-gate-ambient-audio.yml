@@ -1,0 +1,71 @@
+# SSOT Job: speaker gate — ambient audio must not produce Gemini turns
+# Card: ada-voice-speaker-gate-ambient-audio-bef-e5a1d0 (kanban).
+# Dispatch 20261225-162146 (repo misroute: dispatched on chaba, code
+# lives here — delivered via ./ada-voice-wt worktree + dispatch/* branch,
+# same mechanism as dispatch/20261219-131111).
+
+title: speaker gate — pre-provider ambient-audio filter
+subtitle: TV / background speech can no longer trigger Gemini VAD turns
+  (phantom responses + tool calls)
+
+planning:
+  goal: |
+    Stop Ada answering non-user audio. Verified 2026-12-25 on ada-ha
+    :8006 session 4be937c9e0 — 'identify ambiguous' chunks every ~2s
+    while assistant responses fired every 8-14s with tool calls
+    (market_quote, plan_day, hotmail_mail) that looked user-initiated
+    but were Gemini VAD turns on TV/ambient speech.
+  context: |
+    pwa_server.browser_to_provider forwarded EVERY client PCM frame to
+    provider.send_audio(); speaker_session.feed() ran in parallel for
+    identification only and never gated. Turn-gate (option B) was
+    rejected: phantom turns already execute tools before the response
+    can be suppressed, so the gate must sit BEFORE send_audio.
+    SpeakerSession gained an on_chunk hook — the raw per-2s-chunk
+    identify_scored_ex verdict (incl. media_name/media_score, which the
+    old 4-tuple dropped on ambiguous results).
+  scope: |
+    - backend/speaker_id.py: _identify_scored_core now returns a
+      6-tuple (adds best_media_name/media_score); new
+      identify_scored_ex(); SpeakerSession on_chunk callback fired per
+      completed chunk.
+    - backend/speaker_gate.py (new): SpeakerGate state machine
+      hold|pass|drop per session. HOLD buffers PCM until a person hit
+      (flush+pass), a media verdict (drop), or ADA_SPEAKER_GATE_HOLD_MS
+      (default 3000 — must cover the 2s ID chunk + inference or guests
+      time out before any verdict exists). Soft-media streak
+      (ADA_SPEAKER_GATE_MEDIA_STREAK=2) catches ambiguous-but-media-top
+      chunks without muting on one borderline hit. DROP keeps a 400ms
+      resume tail; neutral_exit=3 non-media chunks or a person hit
+      restores PASS. Stale speaker labels (>ADA_SPEAKER_GATE_STALE_S=30)
+      re-arm HOLD. guest_ok latches after first timeout so guests are
+      never locked out.
+    - pwa_server.py: gate constructed per voice session when
+      ADA_SPEAKER_GATE=shadow|enforce; send path routes through
+      gate.feed(); /api/health exposes aggregated speaker_gate counters.
+    - .env.example: ADA_SPEAKER_GATE* documented.
+    - tests/test_speaker_gate.py: 12 tests — media drop, ambiguous
+      media-top streak, guest timeout pass, person pass, established
+      speaker fast path, media label immediate drop, drop-exit resume
+      tail, stale re-arm, shadow passthrough, on_chunk wiring.
+
+deploy:
+  flags: |
+    ADA_SPEAKER_GATE=off|shadow|enforce (default off — opt-in per lane
+    via unit env). Rollout: shadow first (logs decisions, forwards all),
+    watch /api/health speaker_gate counters + journal 'speaker-gate'
+    lines for a day, then enforce per-lane.
+  tunables: |
+    ADA_SPEAKER_GATE_HOLD_MS=3000, ADA_SPEAKER_GATE_MEDIA_SOFT=0.45,
+    ADA_SPEAKER_GATE_MEDIA_STREAK=2, ADA_SPEAKER_GATE_NEUTRAL_EXIT=3,
+    ADA_SPEAKER_GATE_STALE_S=30, ADA_SPEAKER_GATE_RESUME_MS=400.
+  verification: |
+    GET /api/health -> speaker_gate {sessions, mode, frames_pass/
+    hold/drop, bytes_*, hold_flushes, media_drops, guest_timeouts,
+    states}. Journal: 'speaker gate=<mode>' at session start,
+    'speaker-gate <prev> -> <new> (<why>)' on transitions, shadow
+    'speaker-gate shadow decision=...' lines.
+  rollback: |
+    Set ADA_SPEAKER_GATE=off (or unset) and restart the unit — the gate
+    is constructed only for shadow|enforce; off restores the previous
+    unconditional send_audio path.

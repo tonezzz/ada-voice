@@ -53,6 +53,7 @@ from backend import chaba_memory
 from backend import lane_budget
 from backend import log_redact
 from backend.speaker_id import DEFAULT_THRESHOLD, SpeakerIdentifier, SpeakerSession
+from backend.speaker_gate import SpeakerGate, gate_mode as _speaker_gate_mode
 
 # uvicorn logs the full path+query on every request and ws handshake —
 # ?api_key= and /i|/redeem/<token> paths are bearer secrets. Scrub them
@@ -250,12 +251,33 @@ def _require_dispatch(request: Request) -> str:
     return name
 
 
+def _speaker_gate_health() -> dict[str, Any] | None:
+    """Aggregate speaker-gate counters across live sessions — the
+    verification surface for ADA_SPEAKER_GATE shadow/enforce rollouts."""
+    gates = [
+        sess["speaker_gate"] for sess in _live_sessions.values()
+        if sess.get("speaker_gate") is not None
+    ]
+    if not gates:
+        return None
+    agg: dict[str, Any] = {"sessions": len(gates), "mode": gates[0].mode}
+    for key in ("frames_pass", "frames_hold", "frames_drop",
+                "bytes_pass", "bytes_hold", "bytes_drop",
+                "hold_flushes", "media_drops", "guest_timeouts",
+                "person_passes", "resume_flushes"):
+        agg[key] = sum(int(g.stats.get(key, 0)) for g in gates)
+    agg["states"] = dict(
+        collections.Counter(g.stats_dict()["state"] for g in gates))
+    return agg
+
+
 @app.get("/api/health")
 async def api_health() -> dict:
     """Liveness + subsystem failure surface. Unauthenticated on purpose —
     reports only ok/error strings, no data. Non-null errors mean something
     failed recently (fail-quick reporting, not silent decay)."""
     mem = conversation_health()
+    gate_health = _speaker_gate_health()
     if CHABA_MODE:
         cstat = chaba.health()
         return {
@@ -264,6 +286,7 @@ async def api_health() -> dict:
             "conversation_memory": mem,
             "chaba": cstat,
             "active_sessions": len(_live_sessions),
+            "speaker_gate": gate_health,
             "degraded": bool(mem["errors"] or not cstat["context_present"]),
         }
     banks = get_registry().health()
@@ -277,6 +300,7 @@ async def api_health() -> dict:
         },
         # Live /ws session count — deploy-ada.sh polls this for drain grace.
         "active_sessions": len(_live_sessions),
+        "speaker_gate": gate_health,
         "degraded": bool(mem["errors"] or banks["errors"]),
     }
 
@@ -1386,6 +1410,7 @@ async def voice_socket(ws: WebSocket) -> None:
     # identity as a system text turn and notify the browser.
     speaker_session: SpeakerSession | None = None
     speaker_identifier: SpeakerIdentifier | None = None
+    speaker_gate: SpeakerGate | None = None
     _on_owner_assertion = None
     # Test hook: ?no_speaker_id=1 disables voice identification for this
     # session — memory identity then falls back to the issued-key name, so
@@ -1554,6 +1579,19 @@ async def voice_socket(ws: WebSocket) -> None:
                 identifier, _on_speaker, on_unrecognized=_on_unrecognized,
                 owner_speaker=owner_spk, on_likely_owner=_on_likely_owner,
             )
+            # Ambient-audio gate (card ada-voice-speaker-gate-ambient-
+            # audio-bef-e5a1d0): holds client PCM until speaker ID
+            # resolves person/media/timeout so TV and background speech
+            # never reach Gemini as user turns. ADA_SPEAKER_GATE=
+            # off|shadow|enforce — shadow logs decisions, forwards all.
+            _gate_mode = _speaker_gate_mode()
+            if _gate_mode != "off":
+                speaker_gate = SpeakerGate(
+                    speaker_session, identifier, mode=_gate_mode)
+                speaker_session._on_chunk = speaker_gate.on_chunk
+                _live_sessions[session_id]["speaker_gate"] = speaker_gate
+                logger.info(
+                    "session=%s speaker gate=%s", session_id, _gate_mode)
             # Link to tool_runner so ada_enroll_speaker can capture
             # enrollment audio from the session buffer.
             tool_runner.speaker_session = speaker_session
@@ -1751,8 +1789,19 @@ async def voice_socket(ws: WebSocket) -> None:
                     if audio_fh is not None:
                         with suppress(Exception):
                             audio_fh.write(pcm16)
-                    with suppress(Exception):
-                        await provider_ref[0].send_audio(pcm16)
+                    if speaker_gate is not None:
+                        # Pre-provider ambient gate: returns b"" while
+                        # holding/dropping, flushed audio on pass. Chunk
+                        # flushes can be ~hold_s of PCM — split into
+                        # provider-sized frames.
+                        gated = speaker_gate.feed(pcm16)
+                        for off in range(0, len(gated), 16384):
+                            with suppress(Exception):
+                                await provider_ref[0].send_audio(
+                                    gated[off:off + 16384])
+                    else:
+                        with suppress(Exception):
+                            await provider_ref[0].send_audio(pcm16)
                     if speaker_session is not None:
                         # Don't identify while Ada is talking: her TTS bleeds
                         # into the mic on any speaker the browser's AEC can't

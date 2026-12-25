@@ -741,7 +741,7 @@ class SpeakerIdentifier:
         so the caller can name the near-match or offer enrollment."""
         pcm = decode_audio_file(path)
         emb = self._compute_embedding(pcm)
-        name, conf, best, best_score = self._identify_scored_core(
+        name, conf, best, best_score, _, _ = self._identify_scored_core(
             pcm, SAMPLE_RATE, threshold, emb=emb)
         out: dict[str, Any] = {
             "path": str(path),
@@ -1085,6 +1085,17 @@ class SpeakerIdentifier:
         """identify() plus the raw best person candidate — the soft-owner
         hint needs to know WHO nearly matched even when the result is
         unrecognized. Returns (name, conf, best_person_name, best_person_score)."""
+        name, score, best, best_score, _, _ = self.identify_scored_ex(
+            pcm16, sample_rate, threshold)
+        return name, score, best, best_score
+
+    def identify_scored_ex(
+        self, pcm16: bytes, sample_rate: int = SAMPLE_RATE,
+        threshold: float = DEFAULT_THRESHOLD,
+    ) -> tuple[str | None, float, str | None, float, str | None, float]:
+        """identify_scored plus the media-pool verdict — the speaker gate
+        needs media_name/media_score even when the overall result is
+        ambiguous (name=None), which the 4-tuple drops."""
         result = self._identify_scored_core(pcm16, sample_rate, threshold)
         self._maybe_shadow(pcm16, result[0], result[1])
         return result
@@ -1093,9 +1104,11 @@ class SpeakerIdentifier:
         self, pcm16: bytes, sample_rate: int = SAMPLE_RATE,
         threshold: float = DEFAULT_THRESHOLD,
         emb: np.ndarray | None = None,
-    ) -> tuple[str | None, float, str | None, float]:
+    ) -> tuple[str | None, float, str | None, float, str | None, float]:
+        """Returns (name, conf, best_person_name, best_person_score,
+        best_media_name, best_media_score)."""
         if not self._enrolled:
-            return None, 0.0, None, 0.0
+            return None, 0.0, None, 0.0, None, 0.0
         if emb is None:
             emb = self._compute_embedding(pcm16, sample_rate)
         # Score persons and media sinks in separate pools — a media-flagged
@@ -1126,21 +1139,24 @@ class SpeakerIdentifier:
         if best_score >= threshold and best_score >= media_score - MIN_MARGIN:
             pass  # fall through to the person margin check below
         elif media_score >= threshold and media_score - best_score >= MIN_MARGIN:
-            return media_name, media_score, best_name, best_score
+            return media_name, media_score, best_name, best_score, media_name, media_score
         else:
             logger.info(
                 "identify ambiguous: person %s=%.2f vs media %s=%.2f — unrecognized",
                 best_name, best_score, media_name, media_score)
-            return None, max(best_score, media_score), best_name, best_score
+            return (None, max(best_score, media_score), best_name,
+                    best_score, media_name, media_score)
         if best_score < threshold:
-            return None, best_score, best_name, best_score
+            return (None, best_score, best_name, best_score,
+                    media_name, media_score)
         if best_score - second_score < MIN_MARGIN:
             logger.info(
                 "identify ambiguous: %s=%.2f vs runner-up %.2f (margin %.2f < %.2f) — unrecognized",
                 best_name, best_score, second_score,
                 best_score - second_score, MIN_MARGIN)
-            return None, best_score, best_name, best_score
-        return best_name, best_score, best_name, best_score
+            return (None, best_score, best_name, best_score,
+                    media_name, media_score)
+        return best_name, best_score, best_name, best_score, media_name, media_score
 
 
 class SpeakerSession:
@@ -1160,11 +1176,18 @@ class SpeakerSession:
         on_unrecognized: Callable[[float], Awaitable[None]] | None = None,
         owner_speaker: str | None = None,
         on_likely_owner: Callable[[str], Awaitable[None]] | None = None,
+        on_chunk: Callable[[dict[str, Any]], None] | None = None,
     ) -> None:
         self._identifier = identifier
         self._on_identified = on_identified
         self._on_unrecognized = on_unrecognized
         self._on_likely_owner = on_likely_owner
+        # Per-chunk raw verdict hook (speaker gate): fired for EVERY
+        # completed identification chunk with the un-hysteresed
+        # identify_scored_ex result — {name, confidence, best_name,
+        # best_score, media_name, media_score}. name may be a media
+        # profile; name=None means ambiguous/unrecognized.
+        self._on_chunk = on_chunk
         # Enrolled NAME of the session owner's voiceprint (person.tony →
         # "Tony") — lets a sub-threshold best-match still personalize.
         self._owner_speaker = owner_speaker
@@ -1248,10 +1271,21 @@ class SpeakerSession:
     async def _identify(self, chunk: bytes) -> None:
         try:
             loop = asyncio.get_running_loop()
-            name, confidence, best_name, best_score = await loop.run_in_executor(
-                None, self._identifier.identify_scored, chunk, SAMPLE_RATE,
+            (name, confidence, best_name, best_score,
+             media_name, media_score) = await loop.run_in_executor(
+                None, self._identifier.identify_scored_ex, chunk, SAMPLE_RATE,
                 self._threshold,
             )
+            if self._on_chunk is not None:
+                try:
+                    self._on_chunk({
+                        "name": name, "confidence": confidence,
+                        "best_name": best_name, "best_score": best_score,
+                        "media_name": media_name,
+                        "media_score": media_score,
+                    })
+                except Exception:
+                    logger.debug("speaker on_chunk hook failed", exc_info=True)
             # Soft-owner hint: best match is the session owner's enrolled
             # voice but under threshold — flag "likely the owner" so the
             # greeting/personalization isn't name-blind. Auth never widens:

@@ -320,8 +320,8 @@ class SpeakerSwitchHysteresisTest(unittest.IsolatedAsyncioTestCase):
             calls.append(name)
         sess = speaker_id.SpeakerSession(ident, on_ident)
         for name, conf in sequence:
-            with patch.object(ident, "identify_scored",
-                              return_value=(name, conf, name, conf)):
+            with patch.object(ident, "identify_scored_ex",
+                              return_value=(name, conf, name, conf, None, 0.0)):
                 await sess._identify(b"\x00" * 1000)
         return calls, sess.current_speaker
 
@@ -599,9 +599,9 @@ class SessionContestedAutoLearnTest(unittest.IsolatedAsyncioTestCase):
             name, conf = row[0], row[1]
             best_name = row[2] if len(row) > 2 else name
             best_score = row[3] if len(row) > 3 else conf
-            with patch.object(ident, "identify_scored",
+            with patch.object(ident, "identify_scored_ex",
                               return_value=(name, conf, best_name,
-                                            best_score)):
+                                            best_score, None, 0.0)):
                 await sess._identify(b"\x00" * 1000)
         return calls, sess, learn
 
