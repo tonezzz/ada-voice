@@ -21,7 +21,13 @@
 #
 # Env:
 #   ADA_REPO       checkout to deploy (default ~/CascadeProjects/ada-voice)
-#   ADA_SERVICES   systemd --user units to restart (default: idc03 set)
+#   ADA_SERVICES   systemd --user units to restart (default: all
+#                  pwa_server lanes on idc03 — every unit whose
+#                  WorkingDirectory is this checkout. ada-ha-ada,
+#                  ada-chaba and ada-guest were missing until
+#                  2026-12-28 and silently ran stale code between
+#                  deploys — see docs/ssot/jobs/ada/
+#                  2026-12-22-sec3081-idc03-deploy-verify.yml)
 #   ADA_DRAIN_S    seconds to wait for live ws sessions to end before
 #                  restarting anyway (default 45; 0 skips the drain)
 #   DEPLOY_FORCE=1 bypass the mass-delete pause only — lint/test failures
@@ -30,7 +36,7 @@
 set -euo pipefail
 
 REPO="${ADA_REPO:-$HOME/CascadeProjects/ada-voice}"
-SERVICES="${ADA_SERVICES:-ada-ha-tony ada-ai-kraut ada-tg-relay-kk ada-tg-relay-mn ada-kk ada-line-relay ada-tg-relay}"
+SERVICES="${ADA_SERVICES:-ada-ha-tony ada-ha-ada ada-chaba ada-guest ada-ai-kraut ada-tg-relay-kk ada-tg-relay-mn ada-kk ada-line-relay ada-tg-relay}"
 
 log() { printf '[deploy] %s\n' "$*"; }
 die() { printf '[deploy] FAIL: %s\n' "$*" >&2; exit 1; }
