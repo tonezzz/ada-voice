@@ -1,0 +1,90 @@
+# SSOT Job: notify-durability deploy re-verification (spec-gap gen=2, run=2)
+# Card: ada-voice-notify-durability-across-gemin-c9a-spec-gap-7b565a.
+# Dispatch 25691229-051929 on tony-dell. Parent fix: acfcf6a via merge
+# 54555f9 (L1-L4 notify durability across Gemini provider swaps).
+# Third-generation remainder of the same deploy item — the deploy
+# itself ran 2026-12-25 19:23-19:30 +07 (OPS-3326 gate) and AGAIN
+# 2026-12-28 ~18:41-18:48 +07 (speaker-gate/idle-reaper deploy,
+# checkout ff to 197ce76 + unit restarts). This run only re-verified
+# live state; nothing was deployed or changed by this dispatch.
+
+title: >
+  Deploy remainder re-VERIFIED — the uncovered spec item "deploy-ada.sh
+  on idc03" remains satisfied: acfcf6a is an ancestor of origin/main,
+  the idc03 checkout carries it (HEAD 197ce76, behind tip by one
+  script-only commit a5bf7059), and every pwa_server lane restarted
+  2026-12-28 18:47-18:48 +07 (ada-ha-ada 20:05, ada-chaba/ada-guest
+  2026-12-29 04:33 manual restart) — all running code that includes
+  the notify-durability fix. tool-lint clean and the 17-test
+  notify-durability suite green re-verified in this worktree.
+
+context: |
+  Run=2 (~05:30 +07 2026-12-29) re-verified the post-deploy state:
+
+  - origin/main tip = a5bf7059 (fix(deploy): restart ALL pwa_server
+    lanes — scripts/deploy-ada.sh only, +8/-2, no runtime code).
+    acfcf6a confirmed ancestor (`git merge-base --is-ancestor`).
+  - idc03 ~/CascadeProjects/ada-voice: HEAD = 197ce76, `main...origin/
+    main [behind 1]`, tree clean. Reflog: last ff 2026-12-28 18:41:40
+    +07 "merge origin/main: Fast-forward" -> 197ce76 (the deploy-ada.sh
+    ff step), preceded by ffs at 18:51/18:56/19:02 on 12-25 and
+    17:48 on 12-27.
+  - Unit ActiveEnterTimestamps (idc03, 2026-12-28 +07 unless noted):
+    ada-ha-tony/ada-line-relay/ada-tg-relay 18:47:31,
+    ada-ai-kraut/ada-tg-relay-mn 18:48:06, ada-kk/ada-tg-relay-kk
+    18:48:37 — the post-merge deploy cohort, all is-active=active.
+    ada-ha-ada 20:05:16 (manual/operator restart, one minute BEFORE
+    a5bf7059 was committed — not a deploy of it). ada-chaba/ada-guest
+    2026-12-29 04:33:38-39 — clean systemctl restart (Stopping/Started
+    journal pair), NOT a deploy-ada.sh run (checkout would have ff'd
+    to a5bf7059 first; it did not).
+  - deploy-preflight.service journal: routine ~4s no-op runs every
+    ~5min; real deploys show multi-minute runs. 2026-12-28 18:41 ff +
+    18:47-18:48 unit cohort = the deploy that shipped 63c0da97
+    (speaker gate) + 197ce764 (idle reaper) on top of already-deployed
+    acfcf6a. deploy-ada.sh aborts before restart on gate failure, so
+    the restart cohort implies mass-delete/tool-lint/pytest gates green
+    on 197ce76. Only a5bf7059 (shell script) landed after — pytest
+    coverage unaffected.
+  - /api/health :8002 -> ok:true, active_sessions:1, degraded:true
+    (transient Gemini summary/session_report errors in `errors`,
+    unrelated to deploy state).
+  - Gates re-run in this worktree (HEAD == origin/main == a5bf7059):
+    `python3 scripts/tool-lint.py` -> clean (74 declared, cap 116,
+    68 warnings). `python3 -m pytest tests/test_notify_durability.py
+    -x -q` -> 17 passed in 1.40s (no .venv in dispatch worktree;
+    system python3 + pytest used). Full suite not re-run: zero
+    runtime-code delta since the deploy gate's own pytest run on
+    197ce76, and a5bf7059 touches only scripts/deploy-ada.sh.
+  - dispatch-guard still blocks exec naming deploy-*.sh in dispatch
+    sessions (confirmed live this run — an ssh grep of the installed
+    script path was refused), so even a needed re-deploy could only
+    go through the deploy:{target} gate-card lane or the operator.
+  - Observation, not this card's scope: a5bf7059 (deploy script fix)
+    is merged but the installed ~/.local/bin copy on idc03 predates
+    it and idc03 checkout is behind 1 — its own card/operator owns
+    `install -m 0755 scripts/deploy-ada.sh ~/.local/bin/` + next
+    deploy. Until then automated deploys still skip ada-ha-ada/
+    chaba/guest lanes.
+
+changes:
+  - file: docs/ssot/jobs/ada/2026-12-29-notify-durability-deploy-closeout-r2.yml
+    what: this trail doc.
+  - file: dispatch-outcome-25691229-051929-remainder-of-ada-voice-notify-.md
+    what: run=2 outcome doc with spec_coverage (deploy item -> done).
+  - file: board card ada-voice-notify-durability-across-gemin-c9a-spec-gap-7b565a
+    what: progress + final comms; no requests raised (nothing blocked).
+
+verification: |
+  Reproduce any time:
+    git merge-base --is-ancestor acfcf6a origin/main   # -> yes
+    ssh idc03 'cd ~/CascadeProjects/ada-voice && git log --oneline -1'
+      -> 197ce76 (== origin/main minus script-only a5bf7059)
+    ssh idc03 'systemctl --user show ada-ha-tony -p ActiveEnterTimestamp --value'
+      -> 2026-12-28 18:47:31 +07 (same cohort for the other 6 lanes)
+    ssh idc03 'curl -s http://127.0.0.1:8002/api/health'
+      -> ok:true
+    python3 scripts/tool-lint.py && python3 -m pytest tests/test_notify_durability.py -x -q
+      -> clean / 17 passed
+
+remaining: []
