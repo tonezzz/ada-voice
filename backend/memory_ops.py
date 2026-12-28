@@ -17,6 +17,8 @@ import time
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
+import httpx
+
 from backend.mddb_client import MddbClient
 from backend import write_outbox
 from backend import memory_write_guard
@@ -113,6 +115,79 @@ ADA_FTS_FIRST_THR = float(os.environ.get("ADA_FTS_FIRST_THR", "5.0"))
 ADA_FTS_FIRST_VECTOR_BUDGET_S = float(
     os.environ.get("ADA_FTS_FIRST_VECTOR_BUDGET_S", "5.0"))
 _RRF_K = 60
+
+# MEM-3128 (embed-path item 4, card
+# ada-memory-search-bank-all-embed-query-o-bf4b39): bank='all' fanned N
+# concurrent /v1/vector-search calls and EVERY plane embedded the query
+# server-side — N embed-pool-shim hits per voice query, which is what
+# turned the 2026-12-22 pool outage into a 30min memory blackout. Embed
+# the query ONCE here (same embed-pool-shim the planes use, same
+# bge-m3/1024 vector space — verified live: queryVector returns
+# byte-identical rankings on :11023 and :11027) and hand the vector to
+# every bank. mddb skips its own embed when queryVector is present.
+# The embed is lazy — created on the first bank that reaches the
+# vector leg — so fts-first confident hits and ops-only fan-outs never
+# pay for it, and any failure resolves to None so each bank falls back
+# to the pre-MEM-3128 per-bank server-side embed.
+ADA_EMBED_SHIM_URL = os.environ.get(
+    "ADA_EMBED_SHIM_URL", "http://100.102.134.91:11436").rstrip("/")
+ADA_EMBED_SHIM_MODEL = os.environ.get(
+    "ADA_EMBED_SHIM_MODEL", "bge-m3:latest")
+ADA_EMBED_SHIM_TIMEOUT_S = float(
+    os.environ.get("ADA_EMBED_SHIM_TIMEOUT_S", "10"))
+# Kill-switch for ops: 0 restores per-bank server-side embeds.
+ADA_MEMORY_SINGLE_EMBED = os.environ.get(
+    "ADA_MEMORY_SINGLE_EMBED", "1") not in ("0", "false", "no")
+
+
+async def _embed_query_pool(q: str) -> list[float] | None:
+    """One query embedding from embed-pool-shim (ollama /api/embed
+    shape). None on any failure — callers then fall back to mddb's
+    per-bank server-side embed, i.e. pre-MEM-3128 behavior."""
+    try:
+        async with httpx.AsyncClient(
+                timeout=httpx.Timeout(ADA_EMBED_SHIM_TIMEOUT_S)) as client:
+            resp = await client.post(
+                f"{ADA_EMBED_SHIM_URL}/api/embed",
+                json={"model": ADA_EMBED_SHIM_MODEL, "input": q})
+        resp.raise_for_status()
+        embeddings = resp.json().get("embeddings") or []
+        vec = embeddings[0] if embeddings else None
+        return [float(x) for x in vec] if vec else None
+    except Exception as exc:
+        logger.info("embed-pool query embed failed: %s", exc)
+        return None
+
+
+class _SharedQueryVector:
+    """Lazy once-per-search query vector shared across the bank
+    fan-out. The first bank to reach the vector leg starts the embed;
+    the rest await the same task — exactly one /api/embed call per
+    memory_search regardless of bank count. Resolves to None on
+    failure (per-bank server-side embeds take over, as before)."""
+
+    def __init__(self, q: str) -> None:
+        self._q = q
+        self._task: asyncio.Task[list[float] | None] | None = None
+
+    async def get(self) -> list[float] | None:
+        if self._task is None:
+            self._task = asyncio.ensure_future(_embed_query_pool(self._q))
+        try:
+            return await self._task
+        except Exception:
+            # _embed_query_pool already swallows — belt-and-braces so a
+            # raising stub/future refactor degrades to per-bank
+            # server-side embeds instead of failing the fan-out.
+            return None
+
+
+def _single_embed_client(mddb: MddbClient) -> bool:
+    """True when the fan-out may embed once client-side. Restricted to
+    the real MddbClient (type(), not isinstance — AsyncMock(spec=)
+    spoofs __class__): test doubles keep per-call server-side embeds
+    so suites stay hermetic and never touch the live pool."""
+    return ADA_MEMORY_SINGLE_EMBED and type(mddb) is MddbClient
 
 
 def _fts_norm(raw: Any) -> float:
@@ -528,6 +603,7 @@ async def _bank_docs(
     q: str,
     limit: int,
     include_inactive: bool,
+    qvec: _SharedQueryVector | None = None,
 ) -> tuple[list[dict[str, Any]], bool]:
     """Fetch candidate docs for one bank: vector search on a real query,
     meta-filtered listing otherwise; falls back to listing when the
@@ -541,19 +617,31 @@ async def _bank_docs(
         statuses = ["active", "draft"] if _draft_bank_allowed(bank) else ["active"]
         filter_meta = {"status": statuses}
     if q and q != "*":
-        docs = (
-            await mddb.vector_search(
+        docs = None
+        # The ops store has no embedding provider by design — a
+        # vector call there is a guaranteed 400, so go straight to
+        # the degraded listing path. Only planes that embed (leader,
+        # cms) can consume the shared query vector (MEM-3128); ops/
+        # logs stores keep the old per-call server-side path.
+        if not mddb.is_ops_routed(bank.mddb_collection):
+            vector = None
+            if qvec is not None and _collection_plane(
+                    bank.mddb_collection) in ("leader", "cms"):
+                vector = await qvec.get()
+            # query_vector kwarg only when a vector resolved — keeps
+            # duck-typed test doubles (explicit-signature fakes) on the
+            # old call shape.
+            kwargs: dict[str, Any] = {}
+            if vector is not None:
+                kwargs["query_vector"] = vector
+            docs = await mddb.vector_search(
                 collection=bank.mddb_collection,
                 query=q,
                 limit=int(limit) * 3,
                 filter_meta=filter_meta,
                 threshold=ADA_BANK_SEARCH_THRESHOLD,
+                **kwargs,
             )
-            # The ops store has no embedding provider by design — a
-            # vector call there is a guaranteed 400, so go straight to
-            # the degraded listing path.
-            if not mddb.is_ops_routed(bank.mddb_collection) else None
-        )
         if docs is None:
             # Degraded: widen the listing well past the caller's limit so
             # keyword ranking has candidates to work with — an unordered
@@ -668,10 +756,12 @@ async def _timed_bank_docs(
     q: str,
     limit: int,
     include_inactive: bool,
+    qvec: _SharedQueryVector | None = None,
 ) -> tuple[list[dict[str, Any]], bool, float]:
     """_bank_docs + wall time — feeds the memory_search timing log."""
     t0 = time.perf_counter()
-    docs, degraded = await _bank_docs(mddb, bank, q, limit, include_inactive)
+    docs, degraded = await _bank_docs(
+        mddb, bank, q, limit, include_inactive, qvec=qvec)
     return docs, degraded, time.perf_counter() - t0
 
 
@@ -681,6 +771,7 @@ async def _bank_docs_fts(
     q: str,
     limit: int,
     include_inactive: bool,
+    qvec: _SharedQueryVector | None = None,
 ) -> tuple[list[dict[str, Any]], bool]:
     """FTS (bm25f) candidate fetch for one bank — the cheap first leg of
     fts-first mode. Ops-routed collections have no FTS guarantee and keep
@@ -690,13 +781,13 @@ async def _bank_docs_fts(
     so a bank never goes dark because the keyword index hiccuped."""
     if mddb.is_ops_routed(bank.mddb_collection):
         docs, degraded = await _bank_docs(
-            mddb, bank, q, limit, include_inactive)
+            mddb, bank, q, limit, include_inactive, qvec=qvec)
         return docs, degraded
     fts = getattr(mddb, "fts_search", None)
     if fts is None:
         # Duck-typed test doubles / older clients — vector path only.
         docs, degraded = await _bank_docs(
-            mddb, bank, q, limit, include_inactive)
+            mddb, bank, q, limit, include_inactive, qvec=qvec)
         return docs, degraded
     filter_meta = None
     if not include_inactive and bank.writable:
@@ -710,7 +801,7 @@ async def _bank_docs_fts(
     )
     if docs is None:
         docs, degraded = await _bank_docs(
-            mddb, bank, q, limit, include_inactive)
+            mddb, bank, q, limit, include_inactive, qvec=qvec)
         return docs, degraded
     for doc in docs or []:
         raw = doc.get("score")
@@ -725,10 +816,11 @@ async def _timed_bank_docs_fts(
     q: str,
     limit: int,
     include_inactive: bool,
+    qvec: _SharedQueryVector | None = None,
 ) -> tuple[list[dict[str, Any]], bool, float]:
     t0 = time.perf_counter()
     docs, degraded = await _bank_docs_fts(
-        mddb, bank, q, limit, include_inactive)
+        mddb, bank, q, limit, include_inactive, qvec=qvec)
     return docs, degraded, time.perf_counter() - t0
 
 
@@ -761,6 +853,7 @@ async def _gather_bank_docs(
     limit: int,
     include_inactive: bool,
     fts: bool,
+    qvec: _SharedQueryVector | None = None,
 ) -> list[tuple[list[dict[str, Any]], bool, float]]:
     """Plane-gated fan-out shared by the vector and fts-first phases —
     same ADA_PLANE_CONCURRENCY semaphore discipline as the original
@@ -774,9 +867,9 @@ async def _gather_bank_docs(
         async with sem:
             if fts:
                 return await _timed_bank_docs_fts(
-                    mddb, b, q, limit, include_inactive)
+                    mddb, b, q, limit, include_inactive, qvec=qvec)
             return await _timed_bank_docs(
-                mddb, b, q, limit, include_inactive)
+                mddb, b, q, limit, include_inactive, qvec=qvec)
 
     return list(await asyncio.gather(*(_gated(b) for b in banks)))
 
@@ -787,6 +880,7 @@ async def _search_banks_fts_first(
     q: str,
     limit: int,
     include_inactive: bool,
+    qvec: _SharedQueryVector | None = None,
 ) -> tuple[list[tuple[list[dict[str, Any]], bool, float]], dict[str, Any]]:
     """Two-phase fan-out for ADA_MEMORY_SEARCH_MODE='fts-first'.
     Phase 1: FTS-only. If any bank's best raw bm25f score clears
@@ -794,7 +888,7 @@ async def _search_banks_fts_first(
     otherwise phase 2 runs vector and per-bank lists fuse via RRF.
     Returns (per-bank (docs, degraded, elapsed) in banks order, meta)."""
     fts_results = await _gather_bank_docs(
-        mddb, banks, q, limit, include_inactive, fts=True)
+        mddb, banks, q, limit, include_inactive, fts=True, qvec=qvec)
     max_raw = max(
         (float(d.get("_fts_raw") or 0.0)
          for docs, _deg, _el in fts_results for d in docs),
@@ -816,7 +910,8 @@ async def _search_banks_fts_first(
     try:
         vec_results = await asyncio.wait_for(
             _gather_bank_docs(
-                mddb, banks, q, limit, include_inactive, fts=False),
+                mddb, banks, q, limit, include_inactive, fts=False,
+                qvec=qvec),
             timeout=ADA_FTS_FIRST_VECTOR_BUDGET_S)
     except (asyncio.TimeoutError, TimeoutError):
         return ([(_rrf_merge([docs]), True, elapsed)
@@ -1009,14 +1104,21 @@ async def memory_search(
             banks = kept
         fts_first = (ADA_MEMORY_SEARCH_MODE == "fts-first"
                      and q and q != "*" and not include_inactive)
+        # MEM-3128: one client-side embed shared across the fan-out —
+        # real MddbClient + real query only; test doubles and listing
+        # queries keep the per-bank server-side path.
+        qvec = (_SharedQueryVector(q)
+                if q and q != "*" and not include_inactive
+                and _single_embed_client(mddb) else None)
         search_meta: dict[str, Any] = {}
         try:
             if fts_first:
                 results, search_meta = await _search_banks_fts_first(
-                    mddb, banks, q, limit, include_inactive)
+                    mddb, banks, q, limit, include_inactive, qvec=qvec)
             else:
                 results = await _gather_bank_docs(
-                    mddb, banks, q, limit, include_inactive, fts=False)
+                    mddb, banks, q, limit, include_inactive, fts=False,
+                    qvec=qvec)
         except asyncio.CancelledError:
             # Tool-level 8s budget fired — the paid path is degraded.
             # Still shadow so BGE health/latency is measured exactly

@@ -321,15 +321,24 @@ class MddbClient:
         limit: int = 5,
         filter_meta: dict[str, list[str]] | None = None,
         threshold: float = 0.0,
+        query_vector: list[float] | None = None,
     ) -> list[dict[str, Any]] | None:
         """Semantic search via /v1/vector-search. Returns None on failure so
-        callers can fall back to search_documents listing."""
+        callers can fall back to search_documents listing.
+
+        query_vector (MEM-3128): a precomputed embedding — mddb uses it
+        verbatim and skips its own server-side embed, so a bank='all'
+        fan-out pays ONE embed-pool call instead of N. `query` is still
+        sent: the server needs the text for pending-doc matching and
+        passage terms even when the vector leg is supplied."""
         payload: dict[str, Any] = {
             "collection": collection,
             "query": query,
             "topK": limit,
             "includeContent": True,
         }
+        if query_vector:
+            payload["queryVector"] = query_vector
         if filter_meta:
             payload["filterMeta"] = filter_meta
         if threshold:
