@@ -2167,6 +2167,14 @@ async def voice_socket(ws: WebSocket) -> None:
         suppress_target = ""   # heard prefix to swallow after a resume
         replayed = ""          # replayed text seen so far post-resume
         suppressing = False
+        # Flap backoff: consecutive reconnects that come back resumed=False
+        # (no resumption handle — fresh Gemini context each time) mean
+        # Google is flapping; each one wipes context. Cool down before the
+        # next attempt, growing per streak (15s, 30s, 45s, cap 60s). A
+        # resumed=True reconnect or 5min of stability resets it.
+        no_resume_streak = 0
+        flap_delay = 0.0
+        last_reconnect_at = 0.0
 
         async def pump() -> None:
             nonlocal live_turn_text, suppress_target, replayed, suppressing
@@ -2323,6 +2331,17 @@ async def voice_socket(ws: WebSocket) -> None:
                         await ws.send_text(json.dumps(
                             {"type": "bark", "text": _rk}))
                 delay = 1.0
+                if flap_delay > 0:
+                    # Consecutive no-resume reconnects — Google is flapping;
+                    # ride out the cooldown instead of context-resetting
+                    # into another doomed session.
+                    logger.info(
+                        "session=%s flap cooldown %.0fs "
+                        "(no-resume streak=%d)",
+                        session_id, flap_delay, no_resume_streak)
+                    with suppress(asyncio.TimeoutError):
+                        await asyncio.wait_for(closed.wait(), flap_delay)
+                    flap_delay = 0.0
                 while not closed.is_set():
                     speech_state["pump_alive_at"] = time.monotonic()
                     try:
@@ -2391,6 +2410,21 @@ async def voice_socket(ws: WebSocket) -> None:
                                 conversation=conversation,
                                 context_reset=True,
                                 silent=True)
+                        # Flap bookkeeping: a resume-capable reconnect ends
+                        # the streak; each consecutive no-handle reconnect
+                        # extends the next cooldown (capped 60s). Streaks
+                        # decay after 5min of stability.
+                        _now = time.monotonic()
+                        if _now - last_reconnect_at > 300:
+                            no_resume_streak = 0
+                        last_reconnect_at = _now
+                        if handle:
+                            no_resume_streak = 0
+                            flap_delay = 0.0
+                        else:
+                            no_resume_streak += 1
+                            flap_delay = min(
+                                60.0, 15.0 * no_resume_streak)
                         await ws.send_text(json.dumps({"type": "ready", "session": session_id}))
                         logger.info("session=%s provider reconnected (resumed=%s)", session_id, bool(handle))
                         # Deliver notifies parked while the provider was
