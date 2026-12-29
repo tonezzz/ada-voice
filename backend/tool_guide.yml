@@ -548,6 +548,9 @@ drive: >-
   'search' files by name/content (query=; mime= narrows e.g. 'image/') —
   for archived deed/ID sets use docs action='search' instead. 'get'
   reads a file_id — text inline, binary returns a castable media_url.
+  Long text pages via offset=/max_chars= (result carries
+  text_total_chars/text_truncated — page with offset+=max_chars until
+  text_truncated is false).
   'show' puts a file on a vcast screen= or target='tv'. 'update'
   replaces a regular text/md/json/csv file's whole content in place —
   Google-native docs can't be media-updated; confirmed-gated. Absorbs

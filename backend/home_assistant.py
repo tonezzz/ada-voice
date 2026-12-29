@@ -113,6 +113,17 @@ POWER_SUMMARY_LABELS = {
 }
 
 
+# Transient transport retry (card fix-data-size-and-connection-errors):
+# a refused/reset/timed-out HA connection used to fail the whole tool
+# call on the first attempt and feed the session storm breaker — one
+# blip read as an outage. Service calls here are idempotent actuation
+# verbs (turn_on/media_play/…), so a bounded retry is safe: HTTP status
+# errors (raise_for_status) and semantic failures are NOT retried —
+# they fail identically on retry.
+_RETRY_ATTEMPTS = int(os.environ.get("ADA_HA_RETRY_ATTEMPTS", "3"))
+_RETRY_BACKOFF_S = (0.4, 1.2)
+
+
 @dataclass(slots=True)
 class HomeAssistantSnapshot:
     person_state: str
@@ -154,11 +165,12 @@ class HomeAssistantClient:
                 "client_id": self.client_id,
                 "refresh_token": self.token,
             }
-            resp = await client.post(
-                "/auth/token",
-                data=data,
-                headers={"Content-Type": "application/x-www-form-urlencoded"},
-            )
+            resp = await self._retry(
+                lambda: client.post(
+                    "/auth/token",
+                    data=data,
+                    headers={"Content-Type": "application/x-www-form-urlencoded"},
+                ))
             resp.raise_for_status()
             payload = resp.json()
             self._access_token = payload["access_token"]
@@ -178,13 +190,30 @@ class HomeAssistantClient:
             )
         return self._client
 
+    async def _retry(self, call: Any) -> Any:
+        """Await call() with bounded retry on transient transport
+        failures (connect refused/reset, read timeout, pool timeout —
+        httpx.TransportError). HTTP status errors raise immediately via
+        the caller's raise_for_status, unchanged."""
+        last: Exception | None = None
+        for attempt in range(max(1, _RETRY_ATTEMPTS)):
+            try:
+                return await call()
+            except httpx.TransportError as exc:
+                last = exc
+                if attempt + 1 >= _RETRY_ATTEMPTS:
+                    raise
+                await asyncio.sleep(
+                    _RETRY_BACKOFF_S[min(attempt, len(_RETRY_BACKOFF_S) - 1)])
+        raise last if last is not None else RuntimeError("unreachable")
+
     async def snapshot(self, person_entity: str | None = None) -> HomeAssistantSnapshot:
         """Return home state. If *person_entity* is given (e.g. from speaker
         ID), use it instead of the instance default HOME_ASSISTANT_PERSON."""
         if not self.token:
             raise RuntimeError("HOME_ASSISTANT_TOKEN is not set")
         client = await self._http_client()
-        response = await client.get("/api/states")
+        response = await self._retry(lambda: client.get("/api/states"))
         response.raise_for_status()
         states = {}
         names = {}
@@ -278,7 +307,8 @@ class HomeAssistantClient:
             raise ValueError("Only lights, switches, fans, and input booleans can be controlled")
         client = await self._http_client()
         service = "turn_on" if turn_on else "turn_off"
-        response = await client.post(f"/api/services/{domain}/{service}", json={"entity_id": entity_id})
+        response = await self._retry(
+            lambda: client.post(f"/api/services/{domain}/{service}", json={"entity_id": entity_id}))
         response.raise_for_status()
         # NOTE: this echoes the REQUESTED state, not ground truth — HA
         # returns 200 even for entity_ids that don't exist (empty
@@ -295,7 +325,8 @@ class HomeAssistantClient:
             raise ValueError(f"action must be one of: {', '.join(COVER_ACTIONS)}")
         client = await self._http_client()
         service = COVER_ACTIONS[action]
-        response = await client.post(f"/api/services/cover/{service}", json={"entity_id": entity_id})
+        response = await self._retry(
+            lambda: client.post(f"/api/services/cover/{service}", json={"entity_id": entity_id}))
         response.raise_for_status()
         return {"entity_id": entity_id, "action": action, "service": service}
 
@@ -305,7 +336,8 @@ class HomeAssistantClient:
         if domain != "button":
             raise ValueError("press_button only accepts button.* entity_ids")
         client = await self._http_client()
-        response = await client.post("/api/services/button/press", json={"entity_id": entity_id})
+        response = await self._retry(
+            lambda: client.post("/api/services/button/press", json={"entity_id": entity_id}))
         response.raise_for_status()
         return {"entity_id": entity_id, "pressed": True}
 
@@ -320,9 +352,11 @@ class HomeAssistantClient:
         if action == "select_source":
             if not source:
                 raise ValueError("select_source requires a source value")
-            response = await client.post("/api/services/media_player/select_source", json={"entity_id": entity_id, "source": source})
+            response = await self._retry(
+                lambda: client.post("/api/services/media_player/select_source", json={"entity_id": entity_id, "source": source}))
         else:
-            response = await client.post(f"/api/services/media_player/{action}", json={"entity_id": entity_id})
+            response = await self._retry(
+                lambda: client.post(f"/api/services/media_player/{action}", json={"entity_id": entity_id}))
         response.raise_for_status()
         return {"entity_id": entity_id, "action": action, "source": source}
 
@@ -348,8 +382,8 @@ class HomeAssistantClient:
             # nav/cast commands take 5-30s server-side (page load +
             # screenshot + playlist wait + cast handshake) — past the
             # shared 5s default; a dead-element click also burns ~36s.
-            response = await client.post(
-                f"{cast_url}/cmd", json=payload, timeout=60.0)
+            response = await self._retry(
+                lambda: client.post(f"{cast_url}/cmd", json=payload, timeout=60.0))
             if response.status_code >= 400:
                 raise RuntimeError(
                     f"tv_action failed ({response.status_code}): "
@@ -366,8 +400,9 @@ class HomeAssistantClient:
                         f"tv_action {cmd} failed: {body.get('error') or body}")
                 return body
             return {"cmd": cmd, "text": text, **extra}
-        response = await client.post(
-            "/api/services/rest_command/tv_action", json=payload, timeout=45.0)
+        response = await self._retry(
+            lambda: client.post(
+                "/api/services/rest_command/tv_action", json=payload, timeout=45.0))
         if response.status_code >= 400:
             raise RuntimeError(
                 f"tv_action failed ({response.status_code}): "
@@ -376,7 +411,8 @@ class HomeAssistantClient:
 
     async def get_state(self, entity_id: str) -> dict[str, Any]:
         client = await self._http_client()
-        response = await client.get(f"/api/states/{entity_id}")
+        response = await self._retry(
+            lambda: client.get(f"/api/states/{entity_id}"))
         response.raise_for_status()
         return response.json()
 
@@ -467,7 +503,7 @@ class HomeAssistantClient:
             f"&end_time={end_str}"
             f"&minimal_response&no_attributes"
         )
-        response = await client.get(url)
+        response = await self._retry(lambda: client.get(url))
         response.raise_for_status()
         payload = response.json()
         return payload if isinstance(payload, list) else []
@@ -493,12 +529,12 @@ class HomeAssistantClient:
         url = f"/api/logbook?end_time={end_str}&period={days}"
         if entity_id:
             url += f"&entity={entity_id}"
-        response = await client.get(url)
+        response = await self._retry(lambda: client.get(url))
         if response.status_code == 404:
             url = f"/api/logbook/period/{start_str}?end_time={end_str}"
             if entity_id:
                 url += f"&entity={entity_id}"
-            response = await client.get(url)
+            response = await self._retry(lambda: client.get(url))
         if response.status_code == 404:
             raise ValueError(
                 "The logbook integration is not enabled on this Home Assistant "
@@ -1082,7 +1118,7 @@ class HomeAssistantClient:
 
     async def _states(self) -> list[dict[str, Any]]:
         client = await self._http_client()
-        response = await client.get("/api/states")
+        response = await self._retry(lambda: client.get("/api/states"))
         response.raise_for_status()
         payload = response.json()
         return [item for item in payload if isinstance(item, dict)]

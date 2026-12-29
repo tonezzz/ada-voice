@@ -182,16 +182,19 @@ class DocsDriveMixin:
         self, action: str, query: str = "", mime: str | None = None,
         limit: int = 10, file_id: str = "", content: str = "",
         screen: int = 0, target: str = "screen",
+        offset: int = 0, max_chars: int = 0,
     ) -> Any:
         """Google Drive surface (tools-merge-docs-drive): action=
         'search'|'get'|'show' read (absorbed drive_search/drive_get/
         drive_show); 'update' rewrites a file's content — the confirm
-        gate runs in _execute_gated before dispatch."""
+        gate runs in _execute_gated before dispatch. get takes
+        offset/max_chars to page long text files."""
         action = (action or "").strip().lower()
         if action == "search":
             return await self.drive_search(query, mime=mime, limit=limit)
         if action == "get":
-            return await self.drive_get(file_id)
+            return await self.drive_get(
+                file_id, offset=offset, max_chars=max_chars)
         if action == "show":
             return await self.drive_show(
                 file_id, screen=screen, target=target)
@@ -208,10 +211,15 @@ class DocsDriveMixin:
             query, mime=mime, limit=limit)
         return {"files": files, "count": len(files)}
 
-    async def drive_get(self, file_id: str) -> dict[str, Any]:
+    async def drive_get(self, file_id: str, offset: int = 0,
+                        max_chars: int = 0) -> dict[str, Any]:
         """Read one Drive file by id (from drive_search). Text and Google
-        docs come back inline; binary types return a castable media_url."""
-        return await doc_archive_client.drive_get(file_id)
+        docs come back inline; binary types return a castable media_url.
+        Long text pages via offset/max_chars — the result carries
+        text_total_chars/text_truncated so a 'too large' file is a
+        paging problem, not a dead end."""
+        return await doc_archive_client.drive_get(
+            file_id, offset=offset, max_chars=max_chars)
 
     async def drive_update(self, file_id: str, content: str,
                            confirmed: bool = False) -> dict[str, Any]:

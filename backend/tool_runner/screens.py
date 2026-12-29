@@ -23,7 +23,7 @@ class ScreensMixin:
         req = urllib.request.Request(
             base + path, data=data,
             headers={"Content-Type": "application/json"} if data else {})
-        with urllib.request.urlopen(req, timeout=15) as r:
+        with doc_archive_client.urlopen_retry(req, timeout=15) as r:
             return json.load(r)
 
     async def yt(
@@ -497,7 +497,10 @@ class ScreensMixin:
         req = urllib.request.Request(
             base + path, data=data,
             headers={"Content-Type": "application/json"} if data else {})
-        with urllib.request.urlopen(req, timeout=10) as r:
+        # Same transient-transport retry as doc_archive_client — a single
+        # refused/reset to the input-bridge relay used to fail the whole
+        # cast/media call and feed the storm breaker.
+        with doc_archive_client.urlopen_retry(req, timeout=10) as r:
             return json.load(r)
 
     async def cctv_wall(self, action: str, zone: str, screen: int = 0,
