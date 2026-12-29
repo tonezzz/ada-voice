@@ -186,8 +186,16 @@ def _single_embed_client(mddb: MddbClient) -> bool:
     """True when the fan-out may embed once client-side. Restricted to
     the real MddbClient (type(), not isinstance — AsyncMock(spec=)
     spoofs __class__): test doubles keep per-call server-side embeds
-    so suites stay hermetic and never touch the live pool."""
-    return ADA_MEMORY_SINGLE_EMBED and type(mddb) is MddbClient
+    so suites stay hermetic and never touch the live pool. A real
+    client whose httpx transport is a MockTransport is also a test
+    double — without this check the fan-out POSTs to the live
+    embed-pool-shim and stalls bank='all' searches for the full
+    ADA_EMBED_SHIM_TIMEOUT_S (regression: test_cms_plane_circuit
+    elapsed ~10s vs <0.5s budget)."""
+    if not (ADA_MEMORY_SINGLE_EMBED and type(mddb) is MddbClient):
+        return False
+    transport = getattr(getattr(mddb, "_client", None), "_transport", None)
+    return not isinstance(transport, httpx.MockTransport)
 
 
 def _fts_norm(raw: Any) -> float:
