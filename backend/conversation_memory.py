@@ -959,6 +959,14 @@ class ConversationMemory:
         _summary_cache["task"] = asyncio.create_task(self._update_summary())
 
     async def _update_summary(self) -> None:
+        # CHABA_MEMORY=1 guest lanes have no MDDB memory banks — the bank
+        # writes below resolve the unconfigured personal bank and raise
+        # KeyError as an unretrieved task exception at every session end.
+        # Guest memory is the file-backed chaba_memory store; skip the
+        # whole MDDB summary/extract pass.
+        from backend import chaba_memory
+        if chaba_memory.enabled():
+            return
         prev = _summary_cache["text"] or await _load_summary_from_mddb()
         transcript = self.transcript()
         new = await _summarize(prev, transcript)
