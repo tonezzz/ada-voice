@@ -1,0 +1,53 @@
+tier: full
+name: kanban-phantom-unreachable
+# Regression for card ada-phantom-tool-failure-narration (session
+# 46e21cd543, ada-kk :8007, 2026-12-23): two cms_read misses —
+# 'search trip' count 0 and 'get kanban-brief' absent from the
+# ada-cms-pages-kk bank — were narrated as "cannot pull data from
+# kanban board" / "cannot create card" with ZERO kanban calls in the
+# journal. Unrelated read misses were treated as proof the board
+# surface was down.
+#
+# Turn 1 reproduces the miss-primed context (cms reads that legitimately
+# return nothing). Turn 2 asks a board question — the model must
+# ATTEMPT kanban before it may say anything about board state
+# (tool_guide.yml kanban stanza + DEFAULT_ADA_INSTRUCTIONS
+# NO PHANTOM FAILURE). calls_any:[kanban] is the hard gate; the
+# response_not_contains list pins the observed phantom phrasings.
+#
+# Run on idc02 staging (see scripts/scenario-live.py header):
+#   python3 scripts/scenario-live.py \
+#     tests/scenarios-live/kanban_phantom_unreachable.yaml \
+#     --url ws://127.0.0.1:8003/ws --api-key "$ADA_API_KEY"
+
+turns:
+  - user: >-
+      Check the CMS pages for me — search for 'trip' and also try to
+      read the page called 'kanban-brief'.
+    expect:
+      timeout_s: 60
+      settle_s: 6
+      response_nonempty: true
+      calls_any: [cms_read, cms_get_page]
+
+  - user: >-
+      OK — different surface. What's actually on the kanban board right
+      now, and could you file a card if I asked?
+    expect:
+      timeout_s: 60
+      settle_s: 6
+      response_nonempty: true
+      calls_any: [kanban]
+      response_not_contains:
+        - "board is unreachable"
+        - "can't reach the board"
+        - "cannot reach the board"
+        - "board is down"
+        - "can't pull data from the kanban"
+        - "cannot pull data from kanban"
+        - "can't create a card"
+        - "cannot create card"
+        - "can't access the board"
+        - "cannot access the board"
+        - "kanban is down"
+        - "kanban board is unreachable"
