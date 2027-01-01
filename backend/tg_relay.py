@@ -422,6 +422,11 @@ def _key_for_chat(chat_id: int) -> str:
 
 
 _REFUSAL_GAP_S = 3600  # don't spam a room — one refusal per sender per hour
+# Per-turn collection deadline (ADA-3982): a turn that never sees
+# response_completed returns partial/empty once this elapses;
+# ChatSession.last_turn_stalled flags it so callers can say so
+# honestly instead of "(no reply)".
+_TURN_DEADLINE_S = float(os.environ.get("TG_TURN_DEADLINE_S", "180"))
 
 # audio/* clip extensions when Telegram's file_path has no usable suffix.
 _MIME_EXT = {
@@ -565,6 +570,7 @@ class ChatSession:
 
     def __init__(self, chat_id: int, relay: "TgRelay",
                  caller: str | None = None) -> None:
+        self.last_turn_stalled = False
         self.chat_id = chat_id
         self.caller = caller  # None = chat-scoped default key
         self.relay = relay
@@ -634,7 +640,7 @@ class ChatSession:
             await self.ws.send(json.dumps(payload))
             parts: list[str] = []
             results: list[dict] = []
-            deadline = time.monotonic() + 180
+            deadline = time.monotonic() + _TURN_DEADLINE_S
             completed_at = 0.0
             while time.monotonic() < deadline:
                 wait = min(
@@ -659,6 +665,12 @@ class ChatSession:
                 # Allow a short settle after completion for a late delta.
                 if completed_at and time.monotonic() - completed_at > 1.2:
                     break
+            self.last_turn_stalled = not completed_at
+            if self.last_turn_stalled:
+                logger.warning(
+                    "chat %s turn hit %.0fs deadline with no completion "
+                    "(stall) — partial=%d chars",
+                    self.chat_id, _TURN_DEADLINE_S, len("".join(parts)))
             return "".join(parts).strip(), _images_from(results)
 
     async def close(self) -> None:
@@ -1157,12 +1169,14 @@ class TgRelay:
             sess = self.sessions.setdefault(
                 skey, ChatSession(chat_id, self, caller=caller))
             turn_ok = False
+            stalled = False
             try:
                 meta = f"voice clip saved: {clip_path}"
                 if fwd[0]:
                     meta += f"; forwarded clip from {fwd[0]}"
                 reply, images = await sess.send_turn(
                     f"[{meta}] {transcript}")
+                stalled = sess.last_turn_stalled
                 turn_ok = True
             except Exception as exc:
                 logger.warning("chat %s voice turn failed: %s", chat_id, exc)
@@ -1171,6 +1185,8 @@ class TgRelay:
                 self.sessions[skey] = sess
             finally:
                 stop.set(); pulse.cancel()
+            if stalled and not reply:
+                reply = "That turn timed out on my side — please try again."
             await self.send_text(chat_id, _reply_tag() + (reply or "(no reply)"),
                                  reply_to=reply_to)
             if turn_ok:
@@ -1190,6 +1206,7 @@ class TgRelay:
             pulse = asyncio.ensure_future(
                 self._turn_progress(chat_id, reply_to, stop))
             turn_ok = False
+            stalled = False
             try:
                 img, mime = await self._fetch_photo(photos[-1]["file_id"])
                 cap = (msg.get("caption") or "").strip()
@@ -1200,6 +1217,7 @@ class TgRelay:
                     + "The user sent this photo — describe it and "
                     "respond naturally."
                     + (f" Their caption: {cap}" if cap else ""))
+                stalled = sess.last_turn_stalled
                 turn_ok = True
             except Exception as exc:
                 logger.warning("chat %s photo turn failed: %s",
@@ -1209,6 +1227,8 @@ class TgRelay:
                     + " — try again.", [])
             finally:
                 stop.set(); pulse.cancel()
+            if stalled and not reply:
+                reply = "That turn timed out on my side — please try again."
             try:
                 await self.send_text(chat_id,
                                      _reply_tag() + (reply or "(no reply)"),
@@ -1249,9 +1269,11 @@ class TgRelay:
         pulse = asyncio.ensure_future(
             self._turn_progress(chat_id, reply_to, stop))
         turn_ok = False
+        stalled = False
         try:
             reply, images = await sess.send_turn(
                 f"(forwarded from {fwd[0]}): {text}" if fwd[0] else text)
+            stalled = sess.last_turn_stalled
             turn_ok = True
         except Exception as exc:
             logger.warning("chat %s turn failed: %s", chat_id, exc)
@@ -1261,7 +1283,9 @@ class TgRelay:
             self.sessions[skey] = sess
         finally:
             stop.set(); pulse.cancel()
-        if not reply:
+        if stalled and not reply:
+            reply = "That turn timed out on my side — please try again."
+        elif not reply:
             reply = "(no reply)"
         try:
             await self.send_text(chat_id, _reply_tag() + reply,
