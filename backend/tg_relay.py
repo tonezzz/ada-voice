@@ -676,6 +676,7 @@ class TgRelay:
     def __init__(self) -> None:
         self.sessions: dict[Any, ChatSession] = {}
         self._refused: dict[tuple[int, int], float] = {}
+        self._mention_nag: dict[tuple[int, int], float] = {}
         self.http: httpx.AsyncClient | None = None
         self.offset = self._load_offset()
         self.bot_username = ""
@@ -1045,6 +1046,23 @@ class TgRelay:
                 and not self._addressed(msg, text):
             logger.info("mention-gate skip chat=%s sender=%s",
                         chat_id, from_id)
+            # ADA-3984: answer once per sender per hour so a skipped
+            # group message does not read as "bot is broken". Service
+            # messages (joins, pins, empty edits) carry no content and
+            # never nag.
+            has_content = bool(
+                text or msg.get("caption") or photos
+                or msg.get("voice") or msg.get("audio")
+                or msg.get("video_note") or msg.get("document"))
+            if has_content and from_id is not None:
+                last = self._mention_nag.get((chat_id, from_id))
+                if last is None or time.monotonic() - last > _REFUSAL_GAP_S:
+                    self._mention_nag[(chat_id, from_id)] = time.monotonic()
+                    await self.send_text(
+                        chat_id,
+                        f"{_persona()} here — in groups, @mention me or "
+                        "reply to my message and I will answer.",
+                        reply_to=msg_id)
             return
         # Group rooms: identity is the SENDER, not the chat. No admin
         # fallback — unmapped senders are refused (their id is echoed once
