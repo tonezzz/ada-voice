@@ -97,7 +97,8 @@ class RuleIntentTests(_EnvTest):
         self.assertIn("M", row["reply"])  # "10:31 AM"
         row = await self._eval("what day is today")
         self.assertEqual(row["intent"], "time")
-        self.assertIn("2026", row["reply"])  # date answer
+        import datetime
+        self.assertIn(str(datetime.date.today().year), row["reply"])  # date answer
         row = await self._eval("กี่โมง")
         self.assertEqual(row["intent"], "time")
 
